@@ -985,4 +985,8 @@ int main
     {
         free((void*)config.character);
     }
+    if(config.repositories.size)
+    {
+        pdSVFree(&config.repositories);
+    }
 }

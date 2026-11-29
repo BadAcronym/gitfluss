@@ -282,7 +282,7 @@ void gfAddPath
     {
         char *resolvedCstr = calloc(GF_MAX_PATH, 1);
         pdExpandPath(path, resolvedCstr);
-        StringView resolved = pdCstrSV(resolvedCstr);
+        StringView resolved  = pdCstrSV(resolvedCstr);
         config->repositories = resolved;
 
         verifyDirectory(resolved);

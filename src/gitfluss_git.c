@@ -255,31 +255,26 @@ f_internal void readCommitFromFile
     char pathBuf[path.size + 1];
     pdSVCstr(path, pathBuf);
 
-    FILE *file = fopen(pathBuf, "rb");
-    if(!file)
+    BinBuffer commitFile = pdReadBinFile(pathBuf);
+    if(!commitFile.data)
     {
         GF_WARN("failed to open commit file: '%s'", pathBuf);
         return;
     }
 
-    u08 zlibBuf[1024] = {0};
-
-    fread(&zlibBuf, 1024, 1, file);
-
     GF_TRACE("reading commit from loose object.");
 
     u08         *dstBuf = malloc(GF_BUFSIZE * 4);
-    DeflateInfo dfInfo  = dsReadZlibPtr(zlibBuf, dstBuf, GF_BUFSIZE * 4);
+    DeflateInfo dfInfo  = dsReadZlibPtr(commitFile.data, commitFile.size,
+                                        dstBuf, GF_BUFSIZE * 4);
     if(!dfInfo.success)
     {
-        goto closefile;
+        return;
     }
 
     readCommitFromPtr(dstBuf, commit, pdSVCpy(hash), GF_BUFSIZE * 4);
     free(dstBuf);
-
-closefile:
-    fclose(file);
+    free(commitFile.data);
 }
 
 bool gfGetCommitInfo
@@ -593,7 +588,8 @@ f_internal u08 *readDelta
         return 0;
     }
 
-    DeflateInfo info = dsReadZlibPtr(&packFile[*index], deltaDataBuf, deltaDataSize);
+    DeflateInfo info = dsReadZlibPtr(&packFile[*index], outInfo->size, deltaDataBuf,
+                                     deltaDataSize);
     if(!info.success)
     {
         GF_ERROR("failed to read Zlib compressed data from packFile at index %"PRIu64
@@ -1023,35 +1019,21 @@ nocache:
         char packFileBuf[result.packFilePath.size + 1];
         pdSVCstr(result.packFilePath, packFileBuf);
 
-        FILE *packFileFile = fopen(packFileBuf, "rb");
-        if(!packFileFile)
+        BinBuffer packFileRead = pdReadBinFile(packFileBuf);
+        if(!packFileRead.data)
         {
             GF_ERROR("failed to open packfile: '%s'", packFileBuf);
             return false;
         }
         pdSVFree(&result.packFilePath);
 
-        fseek(packFileFile, 0, SEEK_END);
-        u64 packFileSize  = (u64)ftell(packFileFile);
-        u08 *packFileRead = malloc(packFileSize);
-        fseek(packFileFile, 0, SEEK_SET);
-
-        if(fread(packFileRead, packFileSize, 1, packFileFile) != 1)
-        {
-            GF_ERROR("failed to read new packfile.");
-            fclose(packFileFile);
-            return false;
-        }
-
-        fclose(packFileFile);
-
         u08        *savedPackFile = info->packFile;
         u64         savedFileSize = info->fileSize;
         u64        *savedIndex    = info->index;
         StringView  savedHash     = info->hash;
 
-        info->packFile = packFileRead;
-        info->fileSize = packFileSize;
+        info->packFile = packFileRead.data;
+        info->fileSize = packFileRead.size;
         info->index    = &result.index;
 
         bool success = resolveObjRecurse(info);
@@ -1061,7 +1043,7 @@ nocache:
         info->index    = savedIndex;
         info->hash     = savedHash;
 
-        free(packFileRead);
+        free(packFileRead.data);
         return success;
     }
 
@@ -1100,7 +1082,8 @@ nocache:
         GF_TRACE("reading commit from offset %"PRIu64" in packfile. Bufsize: %"PRIu64,
                  *index, outInfo->size);
 
-        DeflateInfo dfInfo = dsReadZlibPtr(&packFile[*index], buf, outInfo->size);
+        // PERF: this is the bottleneck. this exact call right here.
+        DeflateInfo dfInfo = dsReadZlibPtr(&packFile[*index], 1024, buf, outInfo->size);
 
         if(!dfInfo.success)
         {
