@@ -2,12 +2,11 @@
 
 total=0
 
-for i in {1..100}
+for i in {0..99}
 do
     line=$(./bin/release/gitfluss | rg "gather time:")
+    printf "run %02u $line\n" $i
     line=${line:13}
-
-    echo $line
 
     ms=${line%% ms}
     ms=${ms##* }
@@ -20,7 +19,10 @@ done
 echo ""
 
 total=$(bc <<< "scale=5; $total / 100000")
-avg=$(bc <<< "scale=5; $total / 100")
+totalS=$(bc <<< "scale=2; $total / 1000")
 
-echo "total gather time: $total ms"
-echo "average gather time: $avg ms"
+avg=$(bc <<< "scale=5; $total / 100")
+avgS=$(bc <<< "scale=2; $avg / 1000")
+
+printf "total gather time:   %10.4f ms ( %6.3f s )\n" $total $totalS
+printf "average gather time: %10.4f ms ( %6.3f s )\n" $avg $avgS
