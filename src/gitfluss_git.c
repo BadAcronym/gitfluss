@@ -266,7 +266,7 @@ f_internal void readCommitFromFile
 
     u08         *dstBuf = malloc(GF_BUFSIZE * 4);
     DeflateInfo dfInfo  = dsReadZlibPtr(commitFile.data, commitFile.size,
-                                        dstBuf, GF_BUFSIZE * 4);
+                                        dstBuf, GF_BUFSIZE * 4, false);
     if(!dfInfo.success)
     {
         return;
@@ -589,7 +589,7 @@ f_internal u08 *readDelta
     }
 
     DeflateInfo info = dsReadZlibPtr(&packFile[*index], outInfo->size, deltaDataBuf,
-                                     deltaDataSize);
+                                     deltaDataSize, false);
     if(!info.success)
     {
         GF_ERROR("failed to read Zlib compressed data from packFile at index %"PRIu64
@@ -1083,7 +1083,8 @@ nocache:
                  *index, outInfo->size);
 
         // PERF: this is the bottleneck. this exact call right here.
-        DeflateInfo dfInfo = dsReadZlibPtr(&packFile[*index], 1024, buf, outInfo->size);
+        DeflateInfo dfInfo = dsReadZlibPtr(&packFile[*index], 1024, buf, outInfo->size,
+                                           false);
 
         if(!dfInfo.success)
         {
