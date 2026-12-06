@@ -390,7 +390,7 @@ notfound:
     return false;
 }
 
-f_internal bool readIDXFanout
+f_internal inline bool readIDXFanout
 (
     u08 *idxFile,
     u64 *index,
@@ -468,14 +468,14 @@ f_internal gfObjectOffset *readIDXV2
     if(version != 2)
     {
         GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
-        goto closefile;
+        return objof;
     }
 
     u32 fanout[256] = {0};
     if(!readIDXFanout(idxFile, index, fanout))
     {
         GF_ERROR("could not read fanouts of v2 IDX file.");
-        goto closefile;
+        return objof;
     }
 
     pdArrReserve(objof, fanout[255]);
@@ -521,13 +521,12 @@ f_internal gfObjectOffset *readIDXV2
             GF_ERROR("invalid pack offset %"PRIu32" for filesize %"PRIu64,
                      offset, packFileSize);
             pdArrFree(objof);
-            goto closefile;
+            return objof;
         }
 
         objof[i].offset = offset;
     }
 
-closefile:
     return objof;
 }
 
@@ -839,32 +838,17 @@ f_internal gfHashLocation findObjectOffset
             char tmpBuf[GF_MAX_PATH];
             StringView idxPath = pdSVConcat(pack, fileBuf[f], tmpBuf);
 
-            FILE *idxFile = fopen(tmpBuf, "rb");
-            if(!idxFile)
+            BinBuffer idxFileBuf = pdReadBinFile(tmpBuf);
+            if(!idxFileBuf.data)
             {
                 GF_ERROR("failed to open idxFile from findObjectOffset.");
                 return (gfHashLocation){0};
             }
 
-            fseek(idxFile, 0, SEEK_END);
-            u64 idxFileSize = (u64)ftell(idxFile);
-            u08 *idxFileBuf = malloc(idxFileSize);
-            fseek(idxFile, 0, SEEK_SET);
-
-            u64 elements = fread(idxFileBuf, 1, idxFileSize, idxFile);
-            if(elements != idxFileSize)
-            {
-                GF_WARN("couldn't read .idx idxFile into memory. tried to read %"PRIu64", but "
-                        "read %"PRIu64" instead.: '"PRI_SV"'",
-                        idxFileSize, elements, ARG_SV(idxPath));
-                return (gfHashLocation){0};
-            }
-            fclose(idxFile);
-
             bool v2   = true;
             for(u08 i = 0; i < 4; ++i)
             {
-                if((char)idxFileBuf[i] != idxV2Magic.data[i])
+                if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
                 {
                     v2 = false;
                 }
@@ -878,7 +862,7 @@ f_internal gfHashLocation findObjectOffset
                 u32 version = 0;
                 for(u08 i = 0; i < 4; ++i)
                 {
-                    version |= (u32)idxFileBuf[index++] << ((3 - i) * 8);
+                    version |= (u32)idxFileBuf.data[index++] << ((3 - i) * 8);
                 }
 
                 if(version != 2)
@@ -888,7 +872,7 @@ f_internal gfHashLocation findObjectOffset
                 }
 
                 u32 fanout[256] = {0};
-                if(!readIDXFanout(idxFileBuf, &index, fanout))
+                if(!readIDXFanout(idxFileBuf.data, &index, fanout))
                 {
                     GF_ERROR("could not read fanouts of v2 IDX file.");
                     return (gfHashLocation){0};
@@ -897,7 +881,8 @@ f_internal gfHashLocation findObjectOffset
                 for(u32 i = 0; i < fanout[255]; ++i)
                 {
                     char nameBuf[hash.size];
-                    gfValueToHex(&idxFileBuf[index], (u08)(hash.size / 2), nameBuf);
+                    gfValueToHex(&idxFileBuf.data[index], (u08)(hash.size / 2),
+                                 nameBuf);
                     index += (u08)hash.size / 2;
 
                     StringView name = {0};
@@ -929,7 +914,7 @@ f_internal gfHashLocation findObjectOffset
                 u32 offset = 0;
                 for(u08 j = 0; j < 4; ++j)
                 {
-                    offset |= (u32)(idxFileBuf[index++] << (8 * (3 - j)));
+                    offset |= (u32)(idxFileBuf.data[index++] << (8 * (3 - j)));
                 }
 
                 if(offset & 0x80000000)
@@ -959,7 +944,7 @@ f_internal gfHashLocation findObjectOffset
                 //
             }
 
-            free(idxFileBuf);
+            free(idxFileBuf.data);
             return loc;
         }
     }
@@ -985,27 +970,27 @@ f_internal bool resolveObjRecurse
 
     u08        lastTwo = entryStart & 0xFF;
     gfPackInfo *arr    = cache[lastTwo];
-    if(!arr)
+    if(arr)
     {
-        GF_TRACE("no objects in cache[0x%"PRIx8"]. skipping...", lastTwo);
-        goto nocache;
-    }
-
-    u64 arrSize = pdArrSize(arr);
-    GF_TRACE("LOOKING FOR CACHED OBJECT FOR OFFSET: %"PRIu64, outInfo->offset);
-    for(u16 i = 0; i < arrSize; ++i)
-    {
-        if(arr[i].offset == entryStart)
+        u64 arrSize = pdArrSize(arr);
+        GF_TRACE("LOOKING FOR CACHED OBJECT FOR OFFSET: %"PRIu64, outInfo->offset);
+        for(u16 i = 0; i < arrSize; ++i)
         {
-            GF_TRACE("FOUND CACHED OBJECT FOR OFFSET: %"PRIu64, outInfo->offset);
-            outInfo->data = arr[i].data;
-            outInfo->size = arr[i].size;
-            outInfo->type = arr[i].type;
-            return true;
+            if(arr[i].offset == entryStart)
+            {
+                GF_TRACE("FOUND CACHED OBJECT FOR OFFSET: %"PRIu64, outInfo->offset);
+                outInfo->data = arr[i].data;
+                outInfo->size = arr[i].size;
+                outInfo->type = arr[i].type;
+                return true;
+            }
         }
     }
+    else
+    {
+        GF_TRACE("no objects in cache[0x%"PRIx8"]. skipping...", lastTwo);
+    }
 
-nocache:
     if(*index == U64MAX)
     {
         GF_TRACE("resolving by name and not by offset.");
@@ -1328,32 +1313,17 @@ f_internal void threadReadPackfile
     gfThreadLock *tableLocks = data->tableLocks;
     u08          oidSize     = data->oidSize;
 
-    FILE *file = fopen(idxPath.data, "rb");
-    if(!file)
+    BinBuffer idxFileBuf = pdReadBinFile(idxPath.data);
+    if(!idxFileBuf.data)
     {
         GF_ERROR("could not open .idx file: '"PRI_SV"'", ARG_SV(idxPath));
         return;
     }
 
-    fseek(file, 0, SEEK_END);
-    u64 fileSize    = (u64)ftell(file);
-    u08 *idxFileBuf = malloc(fileSize);
-    fseek(file, 0, SEEK_SET);
-
-    u64 elements = fread(idxFileBuf, 1, fileSize, file);
-    if(elements != fileSize)
-    {
-        GF_WARN("couldn't read .idx file into memory. tried to read %"PRIu64", but "
-                "read %"PRIu64" instead.: '"PRI_SV"'",
-                fileSize, elements, ARG_SV(idxPath));
-        return;
-    }
-    fclose(file);
-
     bool v2 = true;
     for(u08 i = 0; i < 4; ++i)
     {
-        if((char)idxFileBuf[i] != idxV2Magic.data[i])
+        if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
         {
             v2 = false;
             break;
@@ -1386,13 +1356,13 @@ f_internal void threadReadPackfile
     if(v2)
     {
         GF_TRACE("reading .idx v2 file: '"PRI_SV"'", ARG_SV(idxPath));
-        objof = readIDXV2(idxFileBuf, &index, oidSize, packFileSize);
+        objof = readIDXV2(idxFileBuf.data, &index, oidSize, packFileSize);
     }
     else
     {
         GF_TRACE("reading .idx v1 file: '"PRI_SV"'", ARG_SV(idxPath));
         index = 0;
-        objof = readIDXV1(idxFileBuf, &index, oidSize, packFileSize);
+        objof = readIDXV1(idxFileBuf.data, &index, oidSize, packFileSize);
     }
 
     gfPackInfo *cache[256] = {0};
@@ -1405,7 +1375,7 @@ f_internal void threadReadPackfile
     }
     pdArrFree(objof);
 
-    free(idxFileBuf);
+    free(idxFileBuf.data);
     fclose(packFile);
 }
 
