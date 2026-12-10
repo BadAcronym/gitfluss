@@ -2,25 +2,35 @@
 
 echo -e "\033[33mcleaning up gitfluss builds...\033[0m"
 
-if [[ -d ./build/ ]]
-then
-    rm ./build/ -rf
-fi
-
 if [[ -d ./bin/ ]]
 then
     rm ./bin/ -rf
-fi
-
-if [[ -d ./build/ ]]
-then
-    rm ./build/ -rf
 fi
 
 if [[ -f ./a.out ]]
 then
     rm ./a.out
 fi
+
+for obj in *.o
+do
+    if [[ ! -f $obj ]]
+    then
+        continue;
+    fi
+
+    rm $obj
+done
+
+for obj in *.obj
+do
+    if [[ ! -f $obj ]]
+    then
+        continue;
+    fi
+
+    rm $obj
+done
 
 for out in callgrind.*
 do
