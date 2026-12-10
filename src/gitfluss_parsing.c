@@ -253,6 +253,7 @@ void gfAddPath
 
     if(config->repositories.data && config->repositories.size)
     {
+        // ASAN: this leaks
         char *repositoriesCstr = malloc(config->repositories.size + GF_MAX_PATH + 2);
         pdSVConcat(config->repositories, sep, repositoriesCstr);
         pdSVFree(&config->repositories);
@@ -280,6 +281,7 @@ void gfAddPath
     }
     else
     {
+        // ASAN: this leaks
         char *resolvedCstr = calloc(GF_MAX_PATH, 1);
         pdExpandPath(path, resolvedCstr);
         StringView resolved  = pdCstrSV(resolvedCstr);
