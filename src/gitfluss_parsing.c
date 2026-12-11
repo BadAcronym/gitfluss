@@ -3,29 +3,30 @@
 
 #include "pd_path.h"
 
-s_global StringView authorlistIdent = { .data = "authorlist", .size = 0 };
-s_global StringView repolistIdent   = { .data = "repolist",   .size = 8 };
-s_global StringView authorIdent     = { .data = "author",     .size = 6 };
-s_global StringView colourIdent     = { .data = "colour",     .size = 6 };
-s_global StringView infoIdent       = { .data = "info",       .size = 4 };
-s_global StringView noinfoIdent     = { .data = "noinfo",     .size = 6 };
-s_global StringView monoIdent       = { .data = "mono",       .size = 4 };
-s_global StringView profileIdent    = { .data = "profile",    .size = 7 };
-s_global StringView noprofileIdent  = { .data = "noprofile",  .size = 9 };
-s_global StringView heat0Ident      = { .data = "heat0",      .size = 5 };
-s_global StringView heat1Ident      = { .data = "heat1",      .size = 5 };
-s_global StringView heat2Ident      = { .data = "heat2",      .size = 5 };
-s_global StringView heat3Ident      = { .data = "heat3",      .size = 5 };
-s_global StringView heat4Ident      = { .data = "heat4",      .size = 5 };
-s_global StringView charIdent       = { .data = "char",       .size = 4 };
-s_global StringView yearsIdent      = { .data = "years",      .size = 5 };
-s_global StringView versionIdent    = { .data = "version",    .size = 7 };
-s_global StringView nomatchIdent    = { .data = "nomatch",    .size = 7 };
-s_global StringView summaryIdent    = { .data = "summary",    .size = 7 };
-s_global StringView nosummaryIdent  = { .data = "nosummary",  .size = 9 };
-s_global StringView streakIdent     = { .data = "streak",     .size = 6 };
-s_global StringView nostreakIdent   = { .data = "nostreak",   .size = 8 };
-s_global StringView helpIdent       = { .data = "help",       .size = 4 };
+s_global StringView sep             = { .data = ";",          .size = 1  };
+s_global StringView repolistIdent   = { .data = "repolist",   .size = 8  };
+s_global StringView authorlistIdent = { .data = "authorlist", .size = 10 };
+s_global StringView authorIdent     = { .data = "author",     .size = 6  };
+s_global StringView colourIdent     = { .data = "colour",     .size = 6  };
+s_global StringView infoIdent       = { .data = "info",       .size = 4  };
+s_global StringView noinfoIdent     = { .data = "noinfo",     .size = 6  };
+s_global StringView monoIdent       = { .data = "mono",       .size = 4  };
+s_global StringView profileIdent    = { .data = "profile",    .size = 7  };
+s_global StringView noprofileIdent  = { .data = "noprofile",  .size = 9  };
+s_global StringView heat0Ident      = { .data = "heat0",      .size = 5  };
+s_global StringView heat1Ident      = { .data = "heat1",      .size = 5  };
+s_global StringView heat2Ident      = { .data = "heat2",      .size = 5  };
+s_global StringView heat3Ident      = { .data = "heat3",      .size = 5  };
+s_global StringView heat4Ident      = { .data = "heat4",      .size = 5  };
+s_global StringView charIdent       = { .data = "char",       .size = 4  };
+s_global StringView yearsIdent      = { .data = "years",      .size = 5  };
+s_global StringView versionIdent    = { .data = "version",    .size = 7  };
+s_global StringView nomatchIdent    = { .data = "nomatch",    .size = 7  };
+s_global StringView summaryIdent    = { .data = "summary",    .size = 7  };
+s_global StringView nosummaryIdent  = { .data = "nosummary",  .size = 9  };
+s_global StringView streakIdent     = { .data = "streak",     .size = 6  };
+s_global StringView nostreakIdent   = { .data = "nostreak",   .size = 8  };
+s_global StringView helpIdent       = { .data = "help",       .size = 4  };
 
 f_internal void printHelp
 (
@@ -141,8 +142,6 @@ void gfAddAuthor
         return;
     }
 
-    StringView sep = pdCstrSV(";");
-
     if(config->authors.data && config->authors.size)
     {
         char *authorsCstr = malloc(config->authors.size + author.size + 2);
@@ -249,24 +248,23 @@ void gfAddPath
     char path_cstr[path.size + 1];
     pdSVCstr(path, path_cstr);
 
-    StringView sep = pdCstrSV(";");
-
     if(config->repositories.data && config->repositories.size)
     {
-        // ASAN: this leaks
         char *repositoriesCstr = malloc(config->repositories.size + GF_MAX_PATH + 2);
         pdSVConcat(config->repositories, sep, repositoriesCstr);
         pdSVFree(&config->repositories);
-        config->repositories = pdCstrSV(repositoriesCstr);
+        config->repositories         = pdCstrSV(repositoriesCstr);
 
-        char resolved_cstr[GF_MAX_PATH];
-        pdExpandPath(path, resolved_cstr);
-        StringView resolved = pdCstrSV(resolved_cstr);
+        char resolvedCstr[GF_MAX_PATH];
+        pdExpandPath(path, resolvedCstr);
+        StringView resolved = pdCstrSV(resolvedCstr);
 
         char pathSep[resolved.size + 2];
-        StringView pathComp = pdCstrSV(resolved_cstr);
-        pathSep[resolved.size] = ';';
+        pathSep[resolved.size]     = ';';
         pathSep[resolved.size + 1] = '\0';
+
+        StringView pathComp = pdCstrSV(resolvedCstr);
+
         if(pdSVFind(pathComp, config->repositories))
         {
             GF_DEBUG("path '"PRI_SV"' already in repository list. Ignoring "
@@ -278,13 +276,14 @@ void gfAddPath
 
         pdSVConcat(config->repositories, resolved, repositoriesCstr);
         config->repositories = pdCstrSV(repositoriesCstr);
+        config->repositories.mallocd = true;
     }
     else
     {
-        // ASAN: this leaks
         char *resolvedCstr = calloc(GF_MAX_PATH, 1);
         pdExpandPath(path, resolvedCstr);
         StringView resolved  = pdCstrSV(resolvedCstr);
+        resolved.mallocd     = true;
         config->repositories = resolved;
 
         verifyDirectory(resolved);

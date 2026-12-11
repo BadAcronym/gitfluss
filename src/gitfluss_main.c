@@ -429,8 +429,8 @@ f_internal void threadProcessRepository
         {
             u64 last = pdArrSize(commit.parentHashes) - 1;
 
-            firstTwo  = gfTwoCharsToByte(commit.parentHashes[last].data[0],
-                                         commit.parentHashes[last].data[1]);
+            firstTwo = gfTwoCharsToByte(commit.parentHashes[last].data[0],
+                                        commit.parentHashes[last].data[1]);
             bool seen = false;
             if(seenHashes[firstTwo] && pdArrSize(seenHashes[firstTwo]))
             {
@@ -514,6 +514,8 @@ f_internal void threadProcessRepository
     }
 
     gfFreeCommit(&commit);
+    pdSVFree(&repo.path);
+    pdSVFree(&repo.fileList);
 }
 
 f_internal void gatherData

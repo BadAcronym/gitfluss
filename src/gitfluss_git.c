@@ -1478,6 +1478,7 @@ bool gfGetCommitInfo
                 }
 
                 GF_TRACE("found commit in cache!");
+                pdSVFree(&hashStart);
                 return true;
             }
         }
@@ -1509,6 +1510,7 @@ bool gfGetCommitInfo
         return false;
     }
 
+    pdSVFree(&hashStart);
     return true;
 }
 
@@ -1521,8 +1523,6 @@ void gfInitRepository
     char packBuf[GF_MAX_PATH];
     char confBuf[GF_MAX_PATH];
     char absoluteBuf[GF_MAX_PATH];
-
-    // FIXME: head has no hash?
 
     StringView absolute = pdExpandPath(repo->path, absoluteBuf);
     repo->path = pdSVCpy(absolute);
@@ -1548,10 +1548,10 @@ void gfInitRepository
     }
 
     char *listBuf = calloc(512 + GF_MAX_PATH, 1);
-
-    repo->fileList  = pdListFiles(gitPACK, listBuf);
-    repo->fileCount = pdSVCountByDelim(repo->fileList, ';');
-    repo->oidSize   = 20;
+    repo->fileList         = pdListFiles(gitPACK, listBuf);
+    repo->fileList.mallocd = true;
+    repo->fileCount        = pdSVCountByDelim(repo->fileList, ';');
+    repo->oidSize          = 20;
 
     StringView configFile = pdSVReadFile(confBuf);
     if(!configFile.data)
@@ -1579,8 +1579,8 @@ void gfInitRepository
         }
     }
 
-    // ASAN: can't find a way to free this hash? huh
     StringView readHead = pdSVReadFile(absoluteBuf);
+    StringView toFree = readHead;
     if(!readHead.data)
     {
         GF_WARN("couldn't read HEAD file.");
@@ -1594,7 +1594,7 @@ void gfInitRepository
         GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(readHead));
         gfGetCommitInfo(repo, readHead, head, 0);
         pdSVFree(&configFile);
-        pdSVFree(&readHead);
+        pdSVFree(&toFree);
         return;
     }
 
@@ -1662,5 +1662,5 @@ void gfInitRepository
 
     pdSVFree(&configFile);
     pdSVFree(&headFile);
-    pdSVFree(&readHead);
+    pdSVFree(&toFree);
 }
