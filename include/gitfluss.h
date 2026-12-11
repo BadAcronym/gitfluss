@@ -1,6 +1,7 @@
 #ifndef GF_HEADER
 #define GF_HEADER
 
+#include "pd_util.h"
 #include "pd_string_view.h"
 
 #include <inttypes.h>
@@ -69,6 +70,9 @@
 #define GF_OBJ_RESERVED  5
 #define GF_OBJ_OFS_DELTA 6
 #define GF_OBJ_REF_DELTA 7
+
+#define GF_FLAG_MIDX_FILE 0x01
+#define GF_FLAG_MIDX_DIR  0x02
 
 typedef struct gfConf
 {
@@ -212,6 +216,8 @@ typedef struct gfRepository
     StringView   fileList;
     u32          fileCount;
     u32          repoCount;
+    u08          flags;
+    BinBuffer    midxFile;
 }
 gfRepository;
 

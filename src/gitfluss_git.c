@@ -12,11 +12,19 @@
 
 #define TEN_MILLION 10000000
 
+s_global const StringView nullView        = { .size = 1,  .data = "\0"                };
 s_global const StringView sep             = { .size = 1,  .data = "/"                 };
 s_global const StringView spaceKarat      = { .size = 2,  .data = " <"                };
 s_global const StringView karatSpace      = { .size = 2,  .data = "> "                };
 s_global const StringView idxIdent        = { .size = 4,  .data = ".idx"              };
 s_global const StringView refIdent        = { .size = 4,  .data = "ref:"              };
+s_global const StringView PNAM            = { .size = 4,  .data = "PNAM"              };
+s_global const StringView BTMP            = { .size = 4,  .data = "BTMP"              };
+s_global const StringView OIDF            = { .size = 4,  .data = "OIDF"              };
+s_global const StringView OIDL            = { .size = 4,  .data = "OIDL"              };
+s_global const StringView OOFF            = { .size = 4,  .data = "OOFF"              };
+s_global const StringView LOFF            = { .size = 4,  .data = "LOFF"              };
+s_global const StringView RIDX            = { .size = 4,  .data = "RIDX"              };
 s_global const StringView idxV2Magic      = { .size = 4,  .data = "\377tOc"           };
 s_global const StringView authorIdent     = { .size = 6,  .data = "author"            };
 s_global const StringView parentIdent     = { .size = 6,  .data = "parent"            };
@@ -330,7 +338,7 @@ f_internal inline bool readIDXFanout
     {
         for(u08 j = 0; j < 4; ++j)
         {
-            fanouts[i] |= (u32)(idxFile[(*index)++]<< (8 * (3 - j)));
+            fanouts[i] |= (u32)(idxFile[(*index)++] << (8 * (3 - j)));
         }
     }
 
@@ -1266,6 +1274,110 @@ f_internal void threadReadPackfile
     fclose(packFile);
 }
 
+f_internal void readMIDXFile
+(
+    StringView   hash,
+    BinBuffer    midxFile,
+    gfCommitInfo **commitTable,
+    u08          firstTwo
+){
+    const char *magic = "MIDX";
+
+    u64 index = 0;
+    for(; index < 4; ++index)
+    {
+        if(midxFile.data[index] != magic[index])
+        {
+            GF_ERROR("MIDX header mismatch.");
+            return;
+        }
+    }
+
+    u08 version = midxFile.data[index++];
+    u08 objID   = midxFile.data[index++];
+
+    if(objID == 1 && hash.size != 40)
+    {
+        GF_ERROR("objID mismatch (SHA-1) with hash length (%"PRIu64")", hash.size);
+        return;
+    }
+
+    u08 numChunks = midxFile.data[index++];
+    u08 midxCount = midxFile.data[index++];
+
+    GF_ASSERT(midxCount == 0, "expected 0.");
+
+    u32 numPackfiles = 0;
+    for(u08 i = 0; i < 4; ++i)
+    {
+        numPackfiles |= (u32)(midxFile.data[index++] << (8 * (3 - i)));
+    }
+    GF_TRACE("found %"PRIu32" packfiles.", numPackfiles);
+
+    for(u08 i = 0; i < numChunks; ++i)
+    {
+        StringView chunkName;
+        chunkName.data = (const char *)(midxFile.data + index);
+        chunkName.size = 4;
+
+        index += 4;
+
+        u64 offset = 0;
+        for(u08 i = 0; i < 8; ++i)
+        {
+            offset |= (u64)(midxFile.data[index++] << (8 * (7 - i)));
+        }
+
+        printf("chunk name: "PRI_SV"\n", ARG_SV(chunkName));
+        printf("chunk offset: %"PRIu64"\n", offset);
+
+        if(pdSVIsSubstr(nullView, chunkName))
+        {
+            printf("terminate.\n");
+            break;
+        }
+        else if(pdSVSame(chunkName, PNAM))
+        {
+            GF_WARN("PNAM unhandled.");
+        }
+        else if(pdSVSame(chunkName, BTMP))
+        {
+            GF_WARN("BTMP unhandled.");
+        }
+        else if(pdSVSame(chunkName, OIDF))
+        {
+            GF_WARN("OIDF unhandled.");
+        }
+        else if(pdSVSame(chunkName, OIDL))
+        {
+            GF_WARN("OIDL unhandled.");
+        }
+        else if(pdSVSame(chunkName, OOFF))
+        {
+            GF_WARN("OOFF unhandled.");
+        }
+        else if(pdSVSame(chunkName, LOFF))
+        {
+            GF_WARN("LOFF unhandled.");
+        }
+        else if(pdSVSame(chunkName, RIDX))
+        {
+            GF_WARN("RIDX unhandled.");
+        }
+    }
+}
+
+f_internal void readMIDXDir
+(
+    void
+){
+    // TODO: look in MIDX.d -> MIDX-chain -> MIDX -> PACK + OFS, read, cache.
+
+    //
+    GF_WARN("multi-pack-index.d unhandled.");
+    //
+}
+
 f_internal bool resolveFromPackfiles
 (
     gfRepository *repo,
@@ -1276,34 +1388,43 @@ f_internal bool resolveFromPackfiles
 ){
     GF_ASSERT(commitTable, "cannot work with a nullptr commitTable.");
 
+    if(repo->flags & GF_FLAG_MIDX_FILE)
+    {
+        readMIDXFile(hash, repo->midxFile, commitTable, firstTwo);
+    }
+    else if(repo->flags & GF_FLAG_MIDX_DIR)
+    {
+        readMIDXDir();
+    }
+
     char pathBuf[GF_MAX_PATH];
-
     StringView add    = pdCstrSV("/.git/objects/pack/multi-pack-index");
-    StringView mpi    = pdSVConcat(repo->path, add, pathBuf);
-    StringView mpiDir = pdSVConcat(repo->path, add, pathBuf);
+    StringView midx   = pdSVConcat(repo->path, add, pathBuf);
+    StringView midxD  = pdSVConcat(midx, pdCstrSV(".d/"), pathBuf);
 
-    if(pdVerifyPath(mpi) == PD_TYPE_FILE)
+    if(pdVerifyPath(midx) == PD_TYPE_FILE)
     {
-        GF_TRACE("found multi-pack-index file under '"PRI_SV"'", ARG_SV(mpi));
-        // CURRENT: look in MIDX -> IDX -> PACK + OFS, read, push to table.
+        GF_TRACE("found multi-pack-index file under '"PRI_SV"'", ARG_SV(midx));
 
-        // for()
-        // {
-        // }
+        pathBuf[midx.size] = '\0';
+        BinBuffer midxFile = pdReadBinFile(midx.data);
+        if(!midxFile.data)
+        {
+            GF_ERROR("couldn't read multi-pack-index file.");
+            return false;
+        }
 
-        //
-        // return false;
-        //
+        readMIDXFile(hash, midxFile, commitTable, firstTwo);
+        repo->flags &= GF_FLAG_MIDX_FILE;
+        free(midxFile.data);
     }
-    else if(pdVerifyPath(mpiDir) == PD_TYPE_DIRECTORY)
+    else if(pdVerifyPath(midxD) == PD_TYPE_DIRECTORY)
     {
-        // CURRENT: look in MIDX.d -> MIDX-chain -> MIDX -> PACK + OFS, read, cache.
-
-        //
-        GF_WARN("multi-pack-index.d unhandled.");
-        // return false;
-        //
+        readMIDXDir();
+        repo->flags &= GF_FLAG_MIDX_DIR;
     }
+
+    GF_TRACE("fallback to reading all packfiles manually.");
 
     if(!repo->fileCount)
     {
@@ -1318,8 +1439,6 @@ f_internal bool resolveFromPackfiles
         fileBuf[i].data = 0;
         fileBuf[i].size = 0;
     }
-
-    GF_TRACE("fallback to reading packfiles manually.");
 
     gfThread threads[repo->fileCount];
     gfPackedThreadData threadData[repo->fileCount];
