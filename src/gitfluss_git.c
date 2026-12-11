@@ -1328,8 +1328,8 @@ f_internal void readMIDXFile
             offset |= (u64)(midxFile.data[index++] << (8 * (7 - i)));
         }
 
-        printf("chunk name: "PRI_SV"\n", ARG_SV(chunkName));
-        printf("chunk offset: %"PRIu64"\n", offset);
+        GF_TRACE("chunk name: "PRI_SV, ARG_SV(chunkName));
+        GF_TRACE("chunk offset: %"PRIu64, offset);
 
         if(pdSVIsSubstr(nullView, chunkName))
         {
