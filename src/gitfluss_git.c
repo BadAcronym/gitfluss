@@ -277,125 +277,47 @@ f_internal void readCommitFromFile
     free(commitFile.data);
 }
 
-f_internal bool resolveFromPackfiles
+f_internal bool resolveObjOnDisk
 (
-    StringView   repository,
-    StringView   hash,
-    gfCommitInfo *commit,
-    gfCommitInfo **cache
+    gfRecurseInfo *info
 ){
-    // CURRENT: look in MIDX -> IDX -> PACK + OFS and read it from there.
-
-    GF_WARN("packfile lookup unimplemented (again).");
-
-    //
-    return false;
-    //
-}
-
-bool gfGetCommitInfo
-(
-    StringView   repository,
-    StringView   hash,
-    gfCommitInfo *commit,
-    gfCommitInfo **cache
-){
-    if(!commit)
-    {
-        GF_ERROR("commit that was passed is nullptr.");
-        return false;
-    }
-    if(!cache)
-    {
-        GF_ERROR("cache does not exist.");
-        return false;
-    }
-
-    GF_ASSERT(repository.data && repository.size, "cannot open null repository.");
-
-    GF_ASSERT(hash.size == 40 || hash.size == 64, "commit hash has invalid size: %"
-              PRIu64". should be either 40 or 64 characters big. passed hash was: '"
-              PRI_SV"'", hash.size, ARG_SV(hash));
-
-    GF_ASSERT(hash.data, "cannot lookup commit with no hash.");
-
-    GF_TRACE("looking for commit with hash: "PRI_SV, ARG_SV(hash));
-
-    // ensure we have a clean slate to work with
-    gfFreeCommit(commit);
-
-    StringView hashStart = pdSVCpy(hash);
+    StringView hashStart = info->hash;
     hashStart.size = 2;
 
-    StringView hashRest = hash;
+    StringView hashRest = info->hash;
     pdSVTrim(&hashRest, 2, SV_LEFT);
 
-    u08 firstTwo = gfTwoCharsToByte(hash.data[0], hash.data[1]);
-    if(cache[firstTwo])
-    {
-        u64 arraySize = pdArrSize(cache[firstTwo]);
-        GF_TRACE("looking for commit in cache[0x%c%c]: size %"PRIu64,
-                 hash.data[0], hash.data[1], arraySize);
-
-        for(u64 i = 0; i < arraySize; ++i)
-        {
-            gfCommitInfo tmp = cache[firstTwo][i];
-
-            GF_TRACE("checking against commit in table[0x%x]: "PRI_SV,
-                     firstTwo, ARG_SV(tmp.hash));
-
-            if(pdSVSame(hash, tmp.hash))
-            {
-                commit->hash          = pdSVCpy(tmp.hash);
-                commit->summary       = pdSVCpy(tmp.summary);
-                commit->authorName    = pdSVCpy(tmp.authorName);
-                commit->authorMail    = pdSVCpy(tmp.authorMail);
-                commit->committerName = pdSVCpy(tmp.committerName);
-                commit->committerMail = pdSVCpy(tmp.committerMail);
-                commit->authorTime    = tmp.authorTime;
-                commit->committerTime = tmp.committerTime;
-
-                if(tmp.parentHashes)
-                {
-                    for(u64 j = 0; j < pdArrSize(tmp.parentHashes); ++j)
-                    {
-                        pdArrPush(commit->parentHashes, pdSVCpy(tmp.parentHashes[j]));
-                    }
-                }
-
-                GF_TRACE("found commit in cache!");
-                return true;
-            }
-        }
-    }
-
-    GF_TRACE("table[0x%x] has no data. looking on disk...", firstTwo);
-
     char pathBuf[GF_MAX_PATH];
-    StringView commitPath = pdSVConcat(repository, gitObjectFolder, pathBuf);
-    commitPath = pdSVConcat(commitPath, hashStart, pathBuf);
-    commitPath = pdSVConcat(commitPath, sep, pathBuf);
-    commitPath = pdSVConcat(commitPath, hashRest, pathBuf);
 
-    u08 result = pdVerifyPath(commitPath);
+    StringView objPath = pdSVConcat(info->repository, gitObjectFolder, pathBuf);
+    objPath = pdSVConcat(objPath, hashStart, pathBuf);
+    objPath = pdSVConcat(objPath, sep, pathBuf);
+    objPath = pdSVConcat(objPath, hashRest, pathBuf);
+
+    char objPathBuf[objPath.size + 1];
+    pdSVCstr(objPath, pathBuf);
+
+    u08 result = pdVerifyPath(objPath);
     if(result == PD_TYPE_FILE)
     {
-        readCommitFromFile(commitPath, hash, commit);
-        pdSVFree(&hashStart);
+        GF_TRACE("opening to read object from path: '"PRI_SV"'", ARG_SV(objPath));
+
+        BinBuffer zlibBuf = pdReadBinFile(objPathBuf);
+
+        // TODO: resolve object rest of the way here and add the resolved
+        // object to the cache!!
+
+        //
+        printf("-Wunused on buffer: %p\n", zlibBuf.data);
+        GF_WARN("reading generic object from loose file unimplemented.");
+        return false;
+        //
+
+        GF_TRACE("reading object from loose file.");
         return true;
     }
 
-    GF_TRACE("object not found under .git/objects/%"PRIx8"/... looking in packfiles...",
-             firstTwo);
-
-    if(!resolveFromPackfiles(repository, hash, commit, cache))
-    {
-        GF_ERROR("could not find commit with hash '"PRI_SV"' anywhere.", ARG_SV(hash));
-        pdSVFree(&hashStart);
-        return false;
-    }
-
-    return true;
+    return false;
 }
 
 f_internal inline bool readIDXFanout
@@ -536,6 +458,154 @@ f_internal gfObjectOffset *readIDXV2
     }
 
     return objof;
+}
+
+// this function is not very good, but I can't really be bothered right now to make it
+// not suck. reading the MIDX would be an improvement.
+f_internal gfHashLocation findObjectOffset
+(
+    StringView objectsPath,
+    StringView hash
+){
+    gfHashLocation loc = {0};
+
+    char packBuf[GF_MAX_PATH];
+    StringView pack = pdCstrSV("/pack/");
+
+    pack = pdSVConcat(objectsPath, pack, packBuf);
+
+    char       listBuf[GF_MAX_PATH * 2];
+    StringView list          = pdListFiles(pack, listBuf);
+    u64        fileCount     = pdSVCountByDelim(list, ';');
+
+    StringView fileBuf[fileCount];
+    for(u64 i = 0; i < fileCount; ++i)
+    {
+        fileBuf[i].data = 0;
+        fileBuf[i].size = 0;
+    }
+
+    pdSVSeparateByDelim(list, fileBuf, ';', fileCount);
+
+    for(u64 f = 0; f < fileCount; ++f)
+    {
+        if(pdSVFind(idxIdent, fileBuf[f]))
+        {
+            char tmpBuf[GF_MAX_PATH];
+            StringView idxPath = pdSVConcat(pack, fileBuf[f], tmpBuf);
+
+            BinBuffer idxFileBuf = pdReadBinFile(tmpBuf);
+            if(!idxFileBuf.data)
+            {
+                GF_ERROR("failed to open idxFile from findObjectOffset.");
+                return (gfHashLocation){0};
+            }
+
+            bool v2   = true;
+            for(u08 i = 0; i < 4; ++i)
+            {
+                if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
+                {
+                    v2 = false;
+                }
+            }
+
+            u64 index = 4;
+            u32 foundIndex = U32MAX;
+
+            if(v2)
+            {
+                u32 version = 0;
+                for(u08 i = 0; i < 4; ++i)
+                {
+                    version |= (u32)idxFileBuf.data[index++] << ((3 - i) * 8);
+                }
+
+                if(version != 2)
+                {
+                    GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
+                    return (gfHashLocation){0};
+                }
+
+                u32 fanout[256] = {0};
+                if(!readIDXFanout(idxFileBuf.data, &index, fanout))
+                {
+                    GF_ERROR("could not read fanouts of v2 IDX file.");
+                    return (gfHashLocation){0};
+                }
+
+                for(u32 i = 0; i < fanout[255]; ++i)
+                {
+                    char nameBuf[hash.size];
+                    gfValueToHex(&idxFileBuf.data[index], (u08)(hash.size / 2),
+                                 nameBuf);
+                    index += (u08)hash.size / 2;
+
+                    StringView name = {0};
+                    name.data = nameBuf;
+                    name.size = hash.size;
+
+                    if(pdSVSame(hash, name))
+                    {
+                        GF_TRACE("FOUND OBJECT '"PRI_SV"' IN FILE '"PRI_SV
+                                 "' AT INDEX %"PRIu32,
+                                 ARG_SV(hash), ARG_SV(idxPath), i);
+                        foundIndex = i;
+                        break;
+                    }
+                }
+
+                u64 offsetTablePos = 8 + 256 * 4 + fanout[255] * hash.size / 2 +
+                                     fanout[255] * 4;
+                u64 entryPos = offsetTablePos + (u64)foundIndex * 4;
+
+                index = entryPos;
+                // if(fseek(idxFile, (long)entryPos, SEEK_SET) != 0)
+                // {
+                //     GF_ERROR("could not seek to object offset.");
+                //     fclose(idxFile);
+                //     return (gfHashLocation){0};
+                // }
+
+                u32 offset = 0;
+                for(u08 j = 0; j < 4; ++j)
+                {
+                    offset |= (u32)(idxFileBuf.data[index++] << (8 * (3 - j)));
+                }
+
+                if(offset & 0x80000000)
+                {
+                    offset &= 0x7FFFFFFF;
+                    // TODO: do something with these
+                    GF_WARN("object offset via index into large offset table unhandled:"
+                            " %" PRIu32, offset);
+                    return (gfHashLocation){0};
+                }
+
+                char packFileBuf[idxPath.size + 2];
+                packFileBuf[idxPath.size + 1] = '\0';
+
+                pdSVTrim(&idxPath, 3, SV_RIGHT);
+                pdSVConcat(idxPath, pdCstrSV("pack"), packFileBuf);
+
+                StringView packFile = pdCstrSV(packFileBuf);
+
+                loc.index        = offset;
+                loc.packFilePath = pdSVCpy(packFile);
+            }
+            else
+            {
+                //
+                GF_ERROR("IDX v1 from findObjectOffset unhandled.");
+                //
+            }
+
+            free(idxFileBuf.data);
+            return loc;
+        }
+    }
+
+    return (gfHashLocation){0};
 }
 
 f_internal u64 readDeltaSize
@@ -767,197 +837,6 @@ f_internal bool readAndApplyDelta
     u64 result = readDeltaSize(deltaDataBuf, &cursor, deltaDataSize);
 
     return applyDelta(deltaDataSize, deltaDataBuf, outInfo, &cursor, base, result);
-}
-
-f_internal bool resolveObjOnDisk
-(
-    gfRecurseInfo *info
-){
-    StringView hashStart = info->hash;
-    hashStart.size = 2;
-
-    StringView hashRest = info->hash;
-    pdSVTrim(&hashRest, 2, SV_LEFT);
-
-    char pathBuf[GF_MAX_PATH];
-
-    StringView objPath = pdSVConcat(info->repository, gitObjectFolder, pathBuf);
-    objPath = pdSVConcat(objPath, hashStart, pathBuf);
-    objPath = pdSVConcat(objPath, sep, pathBuf);
-    objPath = pdSVConcat(objPath, hashRest, pathBuf);
-
-    char objPathBuf[objPath.size + 1];
-    pdSVCstr(objPath, pathBuf);
-
-    u08 result = pdVerifyPath(objPath);
-    if(result == PD_TYPE_FILE)
-    {
-        GF_TRACE("opening to read object from path: '"PRI_SV"'", ARG_SV(objPath));
-
-        BinBuffer zlibBuf = pdReadBinFile(objPathBuf);
-
-        // TODO: resolve object rest of the way here and add the resolved
-        // object to the cache!!
-
-        //
-        printf("-Wunused on buffer: %p\n", zlibBuf.data);
-        GF_WARN("reading generic object from loose file unimplemented.");
-        return false;
-        //
-
-        GF_TRACE("reading object from loose file.");
-        return true;
-    }
-
-    return false;
-}
-
-// this function is not very good, but I can't really be bothered right now to make it
-// not suck. reading the MIDX would be an improvement.
-f_internal gfHashLocation findObjectOffset
-(
-    StringView objectsPath,
-    StringView hash
-){
-    gfHashLocation loc = {0};
-
-    char packBuf[GF_MAX_PATH];
-    StringView pack = pdCstrSV("/pack/");
-
-    pack = pdSVConcat(objectsPath, pack, packBuf);
-
-    char       listBuf[GF_MAX_PATH * 2];
-    StringView list          = pdListFiles(pack, listBuf);
-    u64        fileCount     = pdSVCountByDelim(list, ';');
-
-    StringView fileBuf[fileCount];
-    for(u64 i = 0; i < fileCount; ++i)
-    {
-        fileBuf[i].data = 0;
-        fileBuf[i].size = 0;
-    }
-
-    pdSVSeparateByDelim(list, fileBuf, ';', fileCount);
-
-    for(u64 f = 0; f < fileCount; ++f)
-    {
-        if(pdSVFind(idxIdent, fileBuf[f]))
-        {
-            char tmpBuf[GF_MAX_PATH];
-            StringView idxPath = pdSVConcat(pack, fileBuf[f], tmpBuf);
-
-            BinBuffer idxFileBuf = pdReadBinFile(tmpBuf);
-            if(!idxFileBuf.data)
-            {
-                GF_ERROR("failed to open idxFile from findObjectOffset.");
-                return (gfHashLocation){0};
-            }
-
-            bool v2   = true;
-            for(u08 i = 0; i < 4; ++i)
-            {
-                if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
-                {
-                    v2 = false;
-                }
-            }
-
-            u64 index = 4;
-            u32 foundIndex = U32MAX;
-
-            if(v2)
-            {
-                u32 version = 0;
-                for(u08 i = 0; i < 4; ++i)
-                {
-                    version |= (u32)idxFileBuf.data[index++] << ((3 - i) * 8);
-                }
-
-                if(version != 2)
-                {
-                    GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
-                    return (gfHashLocation){0};
-                }
-
-                u32 fanout[256] = {0};
-                if(!readIDXFanout(idxFileBuf.data, &index, fanout))
-                {
-                    GF_ERROR("could not read fanouts of v2 IDX file.");
-                    return (gfHashLocation){0};
-                }
-
-                for(u32 i = 0; i < fanout[255]; ++i)
-                {
-                    char nameBuf[hash.size];
-                    gfValueToHex(&idxFileBuf.data[index], (u08)(hash.size / 2),
-                                 nameBuf);
-                    index += (u08)hash.size / 2;
-
-                    StringView name = {0};
-                    name.data = nameBuf;
-                    name.size = hash.size;
-
-                    if(pdSVSame(hash, name))
-                    {
-                        GF_TRACE("FOUND OBJECT '"PRI_SV"' IN FILE '"PRI_SV
-                                 "' AT INDEX %"PRIu32,
-                                 ARG_SV(hash), ARG_SV(idxPath), i);
-                        foundIndex = i;
-                        break;
-                    }
-                }
-
-                u64 offsetTablePos = 8 + 256 * 4 + fanout[255] * hash.size / 2 +
-                                     fanout[255] * 4;
-                u64 entryPos = offsetTablePos + (u64)foundIndex * 4;
-
-                index = entryPos;
-                // if(fseek(idxFile, (long)entryPos, SEEK_SET) != 0)
-                // {
-                //     GF_ERROR("could not seek to object offset.");
-                //     fclose(idxFile);
-                //     return (gfHashLocation){0};
-                // }
-
-                u32 offset = 0;
-                for(u08 j = 0; j < 4; ++j)
-                {
-                    offset |= (u32)(idxFileBuf.data[index++] << (8 * (3 - j)));
-                }
-
-                if(offset & 0x80000000)
-                {
-                    offset &= 0x7FFFFFFF;
-                    // TODO: do something with these
-                    GF_WARN("object offset via index into large offset table unhandled:"
-                            " %" PRIu32, offset);
-                    return (gfHashLocation){0};
-                }
-
-                char packFileBuf[idxPath.size + 2];
-                packFileBuf[idxPath.size + 1] = '\0';
-
-                pdSVTrim(&idxPath, 3, SV_RIGHT);
-                pdSVConcat(idxPath, pdCstrSV("pack"), packFileBuf);
-
-                StringView packFile = pdCstrSV(packFileBuf);
-
-                loc.index        = offset;
-                loc.packFilePath = pdSVCpy(packFile);
-            }
-            else
-            {
-                //
-                GF_ERROR("IDX v1 from findObjectOffset unhandled.");
-                //
-            }
-
-            free(idxFileBuf.data);
-            return loc;
-        }
-    }
-
-    return (gfHashLocation){0};
 }
 
 f_internal bool resolveObjRecurse
@@ -1387,9 +1266,254 @@ f_internal void threadReadPackfile
     fclose(packFile);
 }
 
+f_internal bool resolveFromPackfiles
+(
+    gfRepository *repo,
+    StringView   hash,
+    gfCommitInfo *commit,
+    gfCommitInfo **commitTable,
+    u08          firstTwo
+){
+    GF_ASSERT(commitTable, "cannot work with a nullptr commitTable.");
+
+    char pathBuf[GF_MAX_PATH];
+
+    StringView add    = pdCstrSV("/.git/objects/pack/multi-pack-index");
+    StringView mpi    = pdSVConcat(repo->path, add, pathBuf);
+    StringView mpiDir = pdSVConcat(repo->path, add, pathBuf);
+
+    if(pdVerifyPath(mpi) == PD_TYPE_FILE)
+    {
+        GF_TRACE("found multi-pack-index file under '"PRI_SV"'", ARG_SV(mpi));
+        // CURRENT: look in MIDX -> IDX -> PACK + OFS, read, push to table.
+
+        // for()
+        // {
+        // }
+
+        //
+        // return false;
+        //
+    }
+    else if(pdVerifyPath(mpiDir) == PD_TYPE_DIRECTORY)
+    {
+        // CURRENT: look in MIDX.d -> MIDX-chain -> MIDX -> PACK + OFS, read, cache.
+
+        //
+        GF_WARN("multi-pack-index.d unhandled.");
+        // return false;
+        //
+    }
+
+    if(!repo->fileCount)
+    {
+        GF_TRACE("found no files in .git/objects/pack folder.");
+        return false;
+    }
+    GF_TRACE("found %"PRIu32" files in .git/objects/pack folder.", repo->fileCount);
+
+    StringView fileBuf[repo->fileCount];
+    for(u32 i = 0; i < repo->fileCount; ++i)
+    {
+        fileBuf[i].data = 0;
+        fileBuf[i].size = 0;
+    }
+
+    GF_TRACE("fallback to reading packfiles manually.");
+
+    gfThread threads[repo->fileCount];
+    gfPackedThreadData threadData[repo->fileCount];
+    gfThreadLock tableLocks[256] = {0};
+    char tmpBufs[repo->fileCount * GF_MAX_PATH];
+
+    #ifdef BUILD_WINDOWS
+        for(u16 i = 0; i < 256; ++i)
+        {
+            InitializeSRWLock(&tableLocks[i]);
+        }
+    #endif
+
+    char packBuf[GF_MAX_PATH];
+    StringView packIdent = pdCstrSV("/.git/objects/pack/");
+    StringView gitPACK   = pdSVConcat(repo->path, packIdent, packBuf);
+
+    bool dispatched[repo->fileCount];
+
+    pdSVSeparateByDelim(repo->fileList, fileBuf, ';', repo->fileCount);
+    for(u32 i = 0; i < repo->fileCount; ++i)
+    {
+        if(pdSVFind(idxIdent, fileBuf[i]))
+        {
+            StringView idxPath = pdSVConcat(gitPACK, fileBuf[i],
+                                            &tmpBufs[i * GF_MAX_PATH]);
+            threadData[i].id         = i + repo->repoCount;
+            threadData[i].idxPath    = idxPath;
+            threadData[i].table      = commitTable;
+            threadData[i].tableLocks = tableLocks;
+            threadData[i].oidSize    = repo->oidSize;
+
+            GF_TRACE("dispatching thread #%"PRIu32".", i);
+            gfDispatchThread(&threads[i], (void*)threadReadPackfile, &threadData[i]);
+            dispatched[i] = true;
+        }
+        else
+        {
+            dispatched[i] = false;
+        }
+    }
+
+    for(u32 i = 0; i < repo->fileCount; ++i)
+    {
+        if(!dispatched[i])
+        {
+            continue;
+        }
+
+        GF_TRACE("waiting on thread #%u", i);
+        gfWaitThread(threads[i]);
+    }
+
+    if(!commitTable[firstTwo])
+    {
+        return false;
+    }
+
+    for(u64 i = 0; i < pdArrSize(commitTable[firstTwo]); ++i)
+    {
+        gfCommitInfo tmp = commitTable[firstTwo][i];
+        if(pdSVSame(hash, tmp.hash))
+        {
+            commit->hash          = pdSVCpy(tmp.hash);
+            commit->summary       = pdSVCpy(tmp.summary);
+            commit->authorName    = pdSVCpy(tmp.authorName);
+            commit->authorMail    = pdSVCpy(tmp.authorMail);
+            commit->committerName = pdSVCpy(tmp.committerName);
+            commit->committerMail = pdSVCpy(tmp.committerMail);
+            commit->authorTime    = tmp.authorTime;
+            commit->committerTime = tmp.committerTime;
+
+            if(tmp.parentHashes)
+            {
+                for(u64 j = 0; j < pdArrSize(tmp.parentHashes); ++j)
+                {
+                    pdArrPush(commit->parentHashes, pdSVCpy(tmp.parentHashes[j]));
+                }
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool gfGetCommitInfo
+(
+    gfRepository *repo,
+    StringView   hash,
+    gfCommitInfo *commit,
+    gfCommitInfo **commitTable
+){
+    if(!commit)
+    {
+        GF_ERROR("commit that was passed is nullptr.");
+        return false;
+    }
+    if(!commitTable)
+    {
+        GF_ERROR("cache does not exist.");
+        return false;
+    }
+
+    GF_ASSERT(repo->path.data && repo->path.size, "cannot open null repository.");
+
+    GF_ASSERT(hash.size == 40 || hash.size == 64, "commit hash has invalid size: %"
+              PRIu64". should be either 40 or 64 characters big. passed hash was: '"
+              PRI_SV"'", hash.size, ARG_SV(hash));
+
+    GF_ASSERT(hash.data, "cannot lookup commit with no hash.");
+
+    GF_TRACE("looking for commit with hash: "PRI_SV, ARG_SV(hash));
+
+    // ensure we have a clean slate to work with
+    gfFreeCommit(commit);
+
+    StringView hashStart = pdSVCpy(hash);
+    hashStart.size = 2;
+
+    StringView hashRest = hash;
+    pdSVTrim(&hashRest, 2, SV_LEFT);
+
+    u08 firstTwo = gfTwoCharsToByte(hash.data[0], hash.data[1]);
+    if(commitTable[firstTwo])
+    {
+        u64 arraySize = pdArrSize(commitTable[firstTwo]);
+        GF_TRACE("looking for commit in cache[0x%c%c]: size %"PRIu64,
+                 hash.data[0], hash.data[1], arraySize);
+
+        for(u64 i = 0; i < arraySize; ++i)
+        {
+            gfCommitInfo tmp = commitTable[firstTwo][i];
+
+            GF_TRACE("checking against commit in table[0x%x]: "PRI_SV,
+                     firstTwo, ARG_SV(tmp.hash));
+
+            if(pdSVSame(hash, tmp.hash))
+            {
+                commit->hash          = pdSVCpy(tmp.hash);
+                commit->summary       = pdSVCpy(tmp.summary);
+                commit->authorName    = pdSVCpy(tmp.authorName);
+                commit->authorMail    = pdSVCpy(tmp.authorMail);
+                commit->committerName = pdSVCpy(tmp.committerName);
+                commit->committerMail = pdSVCpy(tmp.committerMail);
+                commit->authorTime    = tmp.authorTime;
+                commit->committerTime = tmp.committerTime;
+
+                if(tmp.parentHashes)
+                {
+                    for(u64 j = 0; j < pdArrSize(tmp.parentHashes); ++j)
+                    {
+                        pdArrPush(commit->parentHashes, pdSVCpy(tmp.parentHashes[j]));
+                    }
+                }
+
+                GF_TRACE("found commit in cache!");
+                return true;
+            }
+        }
+    }
+
+    GF_TRACE("table[0x%x] has no data. looking on disk...", firstTwo);
+
+    char pathBuf[GF_MAX_PATH];
+    StringView commitPath = pdSVConcat(repo->path, gitObjectFolder, pathBuf);
+    commitPath = pdSVConcat(commitPath, hashStart, pathBuf);
+    commitPath = pdSVConcat(commitPath, sep, pathBuf);
+    commitPath = pdSVConcat(commitPath, hashRest, pathBuf);
+
+    u08 result = pdVerifyPath(commitPath);
+    if(result == PD_TYPE_FILE)
+    {
+        readCommitFromFile(commitPath, hash, commit);
+        pdSVFree(&hashStart);
+        return true;
+    }
+
+    GF_TRACE("object not found under .git/objects/%"PRIx8"/... looking in packfiles...",
+             firstTwo);
+
+    if(!resolveFromPackfiles(repo, hash, commit, commitTable, firstTwo))
+    {
+        GF_ERROR("could not find commit with hash '"PRI_SV"' anywhere.", ARG_SV(hash));
+        pdSVFree(&hashStart);
+        return false;
+    }
+
+    return true;
+}
+
 void gfInitRepository
 (
-    u32          repoCount,
     gfRepository *repo,
     gfCommitInfo *head,
     gfCommitInfo **commitTable
@@ -1398,10 +1522,14 @@ void gfInitRepository
     char confBuf[GF_MAX_PATH];
     char absoluteBuf[GF_MAX_PATH];
 
+    // FIXME: head has no hash?
+
     StringView absolute = pdExpandPath(repo->path, absoluteBuf);
-    StringView gitPACK  = pdCstrSV("/.git/objects/pack/");
-    StringView gitHEAD  = pdCstrSV("/.git/HEAD");
-    StringView gitCONF  = pdCstrSV("/.git/config");
+    repo->path = pdSVCpy(absolute);
+
+    StringView gitPACK = pdCstrSV("/.git/objects/pack/");
+    StringView gitHEAD = pdCstrSV("/.git/HEAD");
+    StringView gitCONF = pdCstrSV("/.git/config");
 
     gitPACK = pdSVConcat(absolute, gitPACK, packBuf);
     gitHEAD = pdSVConcat(absolute, gitHEAD, absoluteBuf);
@@ -1419,25 +1547,11 @@ void gfInitRepository
         return;
     }
 
-    char       listBuf[512 + GF_MAX_PATH] = {0};
-    StringView list          = pdListFiles(gitPACK, listBuf);
-    u32        fileCount     = pdSVCountByDelim(list, ';');
+    char *listBuf = calloc(512 + GF_MAX_PATH, 1);
 
-    if(!fileCount)
-    {
-        GF_TRACE("found no files in .git/objects/pack folder.");
-        return;
-    }
-    GF_TRACE("found %"PRIu32" files in .git/objects/pack folder.", fileCount);
-
-    StringView fileBuf[fileCount];
-    for(u32 i = 0; i < fileCount; ++i)
-    {
-        fileBuf[i].data = 0;
-        fileBuf[i].size = 0;
-    }
-
-    u08 oidSize = 20;
+    repo->fileList  = pdListFiles(gitPACK, listBuf);
+    repo->fileCount = pdSVCountByDelim(repo->fileList, ';');
+    repo->oidSize   = 20;
 
     StringView configFile = pdSVReadFile(confBuf);
     if(!configFile.data)
@@ -1447,10 +1561,10 @@ void gfInitRepository
     }
     else
     {
-        u64  index         = 0;
         char lineBuf[GF_MAX_PATH] = {0};
 
-        String line = pdCstrStr(lineBuf);
+        u64    index = 0;
+        String line  = pdCstrStr(lineBuf);
         while(pdSVReadLine(configFile, &index, &line, GF_MAX_PATH))
         {
             const char *objFormLoc = pdSVFind(objFormatIdent, *((StringView*)&line));
@@ -1459,59 +1573,11 @@ void gfInitRepository
                 StringView lineSV = pdCstrSV(objFormLoc + objFormatIdent.size);
                 if(pdSVFind(sha256Ident, lineSV))
                 {
-                    oidSize = 32;
+                    repo->oidSize = 32;
                 }
             }
         }
     }
-
-    // gfThread threads[fileCount];
-    // gfPackedThreadData threadData[fileCount];
-    // gfThreadLock tableLocks[256] = {0};
-    // char tmpBufs[fileCount * GF_MAX_PATH];
-
-    #ifdef BUILD_WINDOWS
-        for(u16 i = 0; i < 256; ++i)
-        {
-            InitializeSRWLock(&tableLocks[i]);
-        }
-    #endif
-
-    // bool dispatched[fileCount];
-    //
-    // pdSVSeparateByDelim(list, fileBuf, ';', fileCount);
-    // for(u32 i = 0; i < fileCount; ++i)
-    // {
-    //     if(pdSVFind(idxIdent, fileBuf[i]))
-    //     {
-    //         StringView idxPath = pdSVConcat(gitPACK, fileBuf[i],
-    //                                         &tmpBufs[i * GF_MAX_PATH]);
-    //         threadData[i].id         = i + repoCount;
-    //         threadData[i].idxPath    = idxPath;
-    //         threadData[i].table      = commitTable;
-    //         threadData[i].tableLocks = tableLocks;
-    //         threadData[i].oidSize    = oidSize;
-    //
-    //         GF_TRACE("dispatching thread #%"PRIu32".", i);
-    //         gfDispatchThread(&threads[i], (void*)threadReadPackfile, &threadData[i]);
-    //         dispatched[i] = true;
-    //     }
-    //     else
-    //     {
-    //         dispatched[i] = false;
-    //     }
-    // }
-    //
-    // for(u32 i = 0; i < fileCount; ++i)
-    // {
-    //     if(!dispatched[i])
-    //     {
-    //         continue;
-    //     }
-    //
-    //     GF_TRACE("waiting on thread #%u", i);
-    //     gfWaitThread(threads[i]);
-    // }
 
     // ASAN: can't find a way to free this hash? huh
     StringView readHead = pdSVReadFile(absoluteBuf);
@@ -1526,7 +1592,7 @@ void gfInitRepository
     if(refLoc && !(refLoc == readHead.data))
     {
         GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(readHead));
-        gfGetCommitInfo(absolute, readHead, head, 0);
+        gfGetCommitInfo(repo, readHead, head, 0);
         pdSVFree(&configFile);
         pdSVFree(&readHead);
         return;
@@ -1576,11 +1642,11 @@ void gfInitRepository
         while(index < headFile.size)
         {
             pdSVReadLine(headFile, &index, &line, GF_MAX_PATH);
-            StringView path = pdCstrSV(lineBuf + oidSize * 2 + 1);
+            StringView path = pdCstrSV(lineBuf + repo->oidSize * 2 + 1);
 
             if(pdSVSame(path, headPackedIdent))
             {
-                for(u08 i = 0; i < oidSize * 2; ++i)
+                for(u08 i = 0; i < repo->oidSize * 2; ++i)
                 {
                     hashBuf[i] = lineBuf[i];
                 }
@@ -1590,9 +1656,9 @@ void gfInitRepository
         hash.data = hashBuf;
     }
 
-    hash.size = oidSize * 2;
+    hash.size = repo->oidSize * 2;
     GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(hash));
-    gfGetCommitInfo(repo->path, hash, head, commitTable);
+    gfGetCommitInfo(repo, hash, head, commitTable);
 
     pdSVFree(&configFile);
     pdSVFree(&headFile);

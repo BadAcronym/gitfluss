@@ -186,7 +186,7 @@ typedef struct gfRepoThreadData
 {
     u08               flags;
     u32               id;
-    u32               repocount;
+    u32               repoCount;
     u32               authorcount;
     StringView        repository;
     StringView        *authorlist;
@@ -208,6 +208,10 @@ typedef struct gfRepository
 {
     StringView   path;
     gfCommitInfo *packedCommits;
+    u08          oidSize;
+    StringView   fileList;
+    u32          fileCount;
+    u32          repoCount;
 }
 gfRepository;
 
@@ -299,7 +303,6 @@ extern void gfReadArgs
 
 extern void gfInitRepository
 (
-    u32          repoCount,
     gfRepository *repo,
     gfCommitInfo *head,
     gfCommitInfo **commitTable
@@ -307,7 +310,7 @@ extern void gfInitRepository
 
 extern bool gfGetCommitInfo
 (
-    StringView   repository,
+    gfRepository *repo,
     StringView   hash,
     gfCommitInfo *commit,
     gfCommitInfo **table

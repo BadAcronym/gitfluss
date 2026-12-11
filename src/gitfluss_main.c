@@ -287,7 +287,7 @@ f_internal void threadProcessRepository
 ){
     gfRepoThreadData  *data       = (gfRepoThreadData*)arguments;
     gfDisplaySettings *set        = data->set;
-    u32               repoCount   = data->repocount;
+    u32               repoCount   = data->repoCount;
     u32               authorcount = data->authorcount;
     StringView        *authorlist = data->authorlist;
     u08               flags       = data->flags;
@@ -299,19 +299,21 @@ f_internal void threadProcessRepository
 
     gfCommitInfo *table[256] = {0};
 
-    gfCommitInfo commit  = {0};
-    gfRepository repo    = {0};
-    repo.path            = data->repository;
-    gfInitRepository(repoCount, &repo, &commit, table);
+    gfCommitInfo commit = {0};
+    gfRepository repo   = {0};
+    repo.path           = data->repository;
+    repo.repoCount      = repoCount;
+    gfInitRepository(&repo, &commit, table);
 
     StringView *missedQueue     = 0;
     StringView *seenHashes[256] = {0};
 
-    if(!commit.hash.data || !commit.hash.size)
-    {
-        GF_TRACE("initialized repository's head has no hash.");
-        return;
-    }
+    GF_ASSERT(commit.hash.data && commit.hash.size,
+              "initialized repository's head has no hash.");
+
+    GF_ASSERT(commit.hash.size == repo.oidSize * 2, "commit's hash size %"PRIu64
+              "does not match the expected size of %"PRIu64,
+              commit.hash.size, (u64)repo.oidSize * 2);
 
     pdArrReserve(missedQueue, 8);
     for(;;)
@@ -455,7 +457,7 @@ f_internal void threadProcessRepository
 
         StringView parentHash = pdSVCpy(commit.parentHashes[0]);
 
-        if(!gfGetCommitInfo(repo.path, parentHash, &commit, table))
+        if(!gfGetCommitInfo(&repo, parentHash, &commit, table))
         {
             GF_TRACE("couldn't get commit info from parent: '"PRI_SV"'",
                      ARG_SV(parentHash));
@@ -550,7 +552,7 @@ f_internal void gatherData
 
         threadData[i].repository  = repoBuf[i];
         threadData[i].id          = i;
-        threadData[i].repocount   = repoCount;
+        threadData[i].repoCount   = repoCount;
         threadData[i].authorcount = authorcount;
         threadData[i].authorlist  = authorlist;
         threadData[i].set         = set;
