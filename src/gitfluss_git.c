@@ -12,6 +12,8 @@
 
 #define TEN_MILLION 10000000
 
+s_global const char *magicMIDX = "MIDX";
+
 s_global const StringView nullView        = { .size = 1,  .data = "\0"                };
 s_global const StringView sep             = { .size = 1,  .data = "/"                 };
 s_global const StringView spaceKarat      = { .size = 2,  .data = " <"                };
@@ -1281,12 +1283,10 @@ f_internal void readMIDXFile
     gfCommitInfo **commitTable,
     u08          firstTwo
 ){
-    const char *magic = "MIDX";
-
     u64 index = 0;
     for(; index < 4; ++index)
     {
-        if(midxFile.data[index] != magic[index])
+        if(midxFile.data[index] != magicMIDX[index])
         {
             GF_ERROR("MIDX header mismatch.");
             return;
@@ -1307,6 +1307,9 @@ f_internal void readMIDXFile
 
     GF_ASSERT(midxCount == 0, "expected 0.");
 
+    StringView *idxFiles = 0;
+    pdArrReserve(idxFiles, 2);
+
     u32 numPackfiles = 0;
     for(u08 i = 0; i < 4; ++i)
     {
@@ -1325,7 +1328,7 @@ f_internal void readMIDXFile
         u64 offset = 0;
         for(u08 i = 0; i < 8; ++i)
         {
-            offset |= (u64)(midxFile.data[index++] << (8 * (7 - i)));
+            offset |= (u64)(midxFile.data[index++]) << (8 * (7 - i));
         }
 
         GF_TRACE("chunk name: "PRI_SV, ARG_SV(chunkName));
@@ -1338,7 +1341,18 @@ f_internal void readMIDXFile
         }
         else if(pdSVSame(chunkName, PNAM))
         {
-            GF_WARN("PNAM unhandled.");
+            for(;;)
+            {
+                StringView filename = pdCstrSV((const char *)midxFile.data + offset);
+                if(!filename.size)
+                {
+                    break;
+                }
+
+                pdArrPush(idxFiles, filename);
+                GF_TRACE("found idx: '"PRI_SV"'", ARG_SV(filename));
+                offset += filename.size + 1;
+            }
         }
         else if(pdSVSame(chunkName, BTMP))
         {
@@ -1365,6 +1379,8 @@ f_internal void readMIDXFile
             GF_WARN("RIDX unhandled.");
         }
     }
+
+    pdArrFree(idxFiles);
 }
 
 f_internal void readMIDXDir
