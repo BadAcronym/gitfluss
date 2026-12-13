@@ -151,6 +151,8 @@ typedef struct gfPackInfo
 }
 gfPackInfo;
 
+// URGENT: change this to use a gfRepository pointer, so we don't have to carry over
+// oidSize :p
 typedef struct gfRecurseInfo
 {
     StringView   repository;
@@ -218,6 +220,12 @@ typedef struct gfRepository
     u32          repoCount;
     u08          flags;
     BinBuffer    midxFile;
+    StringView   *idxFileNames;
+    BinBuffer    *packFiles;
+    u64          midxOIDF;
+    u64          midxOIDL;
+    u64          midxOOFF;
+    u64          midxLOFF;
 }
 gfRepository;
 

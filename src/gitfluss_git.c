@@ -14,12 +14,12 @@
 
 s_global const char *magicMIDX = "MIDX";
 
-s_global const StringView nullView        = { .size = 1,  .data = "\0"                };
 s_global const StringView sep             = { .size = 1,  .data = "/"                 };
 s_global const StringView spaceKarat      = { .size = 2,  .data = " <"                };
 s_global const StringView karatSpace      = { .size = 2,  .data = "> "                };
 s_global const StringView idxIdent        = { .size = 4,  .data = ".idx"              };
 s_global const StringView refIdent        = { .size = 4,  .data = "ref:"              };
+s_global const StringView nullView        = { .size = 4,  .data = "\0\0\0\0"          };
 s_global const StringView PNAM            = { .size = 4,  .data = "PNAM"              };
 s_global const StringView BTMP            = { .size = 4,  .data = "BTMP"              };
 s_global const StringView OIDF            = { .size = 4,  .data = "OIDF"              };
@@ -194,7 +194,7 @@ f_internal bool readCommitFromPtr
     // GF_TRACE("read commit:");
     // GF_TRACE("commit->hash:          '"PRI_SV"'", ARG_SV(commit->hash));
     // GF_TRACE("commit->summary:       '"PRI_SV"'", ARG_SV(commit->summary));
-
+    //
     // #ifdef GF_PRI_TRACE
     // if(commit->parentHashes)
     // {
@@ -204,7 +204,7 @@ f_internal bool readCommitFromPtr
     //     }
     // }
     // #endif
-
+    //
     // GF_TRACE("commit->authorName:    '"PRI_SV"'", ARG_SV(commit->authorName));
     // GF_TRACE("commit->authorMail:    '"PRI_SV"'", ARG_SV(commit->authorMail));
     // GF_TRACE("commit->committerName: '"PRI_SV"'", ARG_SV(commit->committerName));
@@ -964,7 +964,6 @@ f_internal bool resolveObjRecurse
         GF_TRACE("reading commit from offset %"PRIu64" in packfile. Bufsize: %"PRIu64,
                  *index, outInfo->size);
 
-        // PERF: this is the bottleneck. this exact call right here.
         DeflateInfo dfInfo = dsReadZlibPtr(&packFile[*index], 1024, buf, outInfo->size,
                                            false);
 
@@ -1119,7 +1118,7 @@ f_internal void readCommitsFromOffsets
 
     StringView repository = path;
     size trimCount = path.size - ((size)(pdSVFind(gitObjectFolder, path) - path.data) +
-                                         gitObjectFolder.size);
+                                  gitObjectFolder.size);
     pdSVTrim(&repository, trimCount, SV_RIGHT);
 
     gfRecurseInfo info = {0};
@@ -1278,6 +1277,7 @@ f_internal void threadReadPackfile
 
 f_internal void readMIDXFile
 (
+    gfRepository *repo,
     StringView   hash,
     BinBuffer    midxFile,
     gfCommitInfo **commitTable,
@@ -1301,6 +1301,11 @@ f_internal void readMIDXFile
         GF_ERROR("objID mismatch (SHA-1) with hash length (%"PRIu64")", hash.size);
         return;
     }
+    else if(objID == 2 && hash.size != 64)
+    {
+        GF_ERROR("objID mismatch (SHA-256) with hash length (%"PRIu64")", hash.size);
+        return;
+    }
 
     u08 numChunks = midxFile.data[index++];
     u08 midxCount = midxFile.data[index++];
@@ -1317,31 +1322,32 @@ f_internal void readMIDXFile
     }
     GF_TRACE("found %"PRIu32" packfiles.", numPackfiles);
 
-    for(u08 i = 0; i < numChunks; ++i)
+    for(u08 i = 0; i < numChunks + 1; ++i)
     {
         StringView chunkName;
         chunkName.data = (const char *)(midxFile.data + index);
         chunkName.size = 4;
 
+        if(pdSVSame(nullView, chunkName))
+        {
+            GF_TRACE("exit chunk loop.");
+            break;
+        }
+
         index += 4;
 
         u64 offset = 0;
-        for(u08 i = 0; i < 8; ++i)
+        for(u08 j = 0; j < 8; ++j)
         {
-            offset |= (u64)(midxFile.data[index++]) << (8 * (7 - i));
+            offset |= (u64)(midxFile.data[index++]) << (8 * (7 - j));
         }
 
         GF_TRACE("chunk name: "PRI_SV, ARG_SV(chunkName));
         GF_TRACE("chunk offset: %"PRIu64, offset);
 
-        if(pdSVIsSubstr(nullView, chunkName))
+        if(pdSVSame(chunkName, PNAM))
         {
-            printf("terminate.\n");
-            break;
-        }
-        else if(pdSVSame(chunkName, PNAM))
-        {
-            for(;;)
+            while(true)
             {
                 StringView filename = pdCstrSV((const char *)midxFile.data + offset);
                 if(!filename.size)
@@ -1353,34 +1359,69 @@ f_internal void readMIDXFile
                 GF_TRACE("found idx: '"PRI_SV"'", ARG_SV(filename));
                 offset += filename.size + 1;
             }
-        }
-        else if(pdSVSame(chunkName, BTMP))
-        {
-            GF_WARN("BTMP unhandled.");
+            repo->idxFileNames = idxFiles;
+
+            pdArrReserve(repo->packFiles, pdArrSize(idxFiles));
+
+            char dirBuf[GF_MAX_PATH];
+            pdSVCstr(repo->path, dirBuf);
+
+            StringView directory;
+            directory.data = dirBuf;
+            directory.size = repo->path.size;
+
+            for(size j = 0; j < pdArrSize(idxFiles); ++j)
+            {
+                char packBuf[GF_MAX_PATH];
+                StringView tmp = pdSVConcat(repo->path, gitObjectFolder, packBuf);
+
+                packBuf[tmp.size]     = '/';
+                packBuf[tmp.size + 1] = 'p';
+                packBuf[tmp.size + 2] = 'a';
+                packBuf[tmp.size + 3] = 'c';
+                packBuf[tmp.size + 4] = 'k';
+                packBuf[tmp.size + 5] = '/';
+
+                tmp.size += 6;
+
+                tmp = pdSVConcat(tmp, idxFiles[j], packBuf);
+
+                packBuf[tmp.size - 3] = 'p';
+                packBuf[tmp.size - 2] = 'a';
+                packBuf[tmp.size - 1] = 'c';
+                packBuf[tmp.size]     = 'k';
+
+                BinBuffer packFile = pdReadBinFile(packBuf);
+                pdArrPush(repo->packFiles, packFile);
+            }
         }
         else if(pdSVSame(chunkName, OIDF))
         {
-            GF_WARN("OIDF unhandled.");
+            repo->midxOIDF = offset;
         }
         else if(pdSVSame(chunkName, OIDL))
         {
-            GF_WARN("OIDL unhandled.");
+            repo->midxOIDL = offset;
         }
         else if(pdSVSame(chunkName, OOFF))
         {
-            GF_WARN("OOFF unhandled.");
+            repo->midxOOFF = offset;
         }
         else if(pdSVSame(chunkName, LOFF))
         {
-            GF_WARN("LOFF unhandled.");
+            repo->midxLOFF = offset;
+        }
+        else if(pdSVSame(chunkName, BTMP))
+        {
+            GF_TRACE("BTMP skipped.");
         }
         else if(pdSVSame(chunkName, RIDX))
         {
-            GF_WARN("RIDX unhandled.");
+            GF_TRACE("RIDX skipped.");
         }
     }
 
-    pdArrFree(idxFiles);
+    repo->flags &= GF_FLAG_MIDX_FILE;
 }
 
 f_internal void readMIDXDir
@@ -1392,6 +1433,157 @@ f_internal void readMIDXDir
     //
     GF_WARN("multi-pack-index.d unhandled.");
     //
+}
+
+// PERF: i mean, this works, but if we don't make a more tailored resolveobjrecurse,
+// it's gonna stay real, real bad.
+f_internal bool resolveFromMIDX
+(
+    gfRepository *repo,
+    StringView   hash,
+    gfCommitInfo *commit,
+    gfCommitInfo **commitTable,
+    u08          firstTwo
+){
+    GF_ASSERT(repo->midxFile.data && repo->midxFile.size, "repo->midxFile is NULL.");
+    GF_ASSERT(hash.data && hash.size, "hash is NULL.");
+
+    u08 *oidfData = repo->midxFile.data + repo->midxOIDF;
+    u08 *oidlData = repo->midxFile.data + repo->midxOIDL;
+    u08 *ooffData = repo->midxFile.data + repo->midxOOFF;
+
+    u08 numericalHash[repo->oidSize];
+
+    for(u08 i = 0; i < repo->oidSize; ++i)
+    {
+        numericalHash[i] = gfTwoCharsToByte(hash.data[i * 2], hash.data[i * 2 + 1]);
+    }
+
+    u32 lo = 0;
+    if(firstTwo)
+    {
+        u08 index  = 0;
+        u08 *start = (oidfData + (firstTwo - 1) * 4);
+        for(u08 i = 0; i < 4; ++i)
+        {
+            lo |= (u32)(start[index++]) << (8 * (3 - i));
+        }
+    }
+
+    u32 hi     = 0;
+    u08 index  = 0;
+    u08 *start = oidfData + firstTwo * 4;
+    for(u08 i = 0; i < 4; ++i)
+    {
+        hi |= (u32)(start[index++]) << (8 * (3 - i));
+    }
+
+    u32 left  = lo;
+    u32 right = hi;
+
+    while(left < right)
+    {
+        u32 mid    = left + (right - left) / 2;
+        u08 *maybe = oidlData + mid * repo->oidSize;
+        if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
+        {
+            left = mid + 1;
+        }
+        else
+        {
+            right = mid;
+        }
+    }
+
+    if(left >= hi)
+    {
+        GF_ERROR("Couldn't find hash in MIDX.");
+        return false;
+    }
+
+    u08 *maybe = oidlData + left * repo->oidSize;
+    if(memcmp(maybe, numericalHash, repo->oidSize))
+    {
+        GF_ERROR("Couldn't find hash in MIDX.");
+        return false;
+    }
+
+    u08 *entry = ooffData + left * 8;
+
+    index = 0;
+    u32 objPackId = 0;
+    for(u08 i = 0; i < 4; ++i)
+    {
+        objPackId |= (u32)entry[index++] << (8 * (3 - i));
+    }
+
+    u32 objOffset = 0;
+    for(u08 i = 0; i < 4; ++i)
+    {
+        objOffset |= (u32)entry[index++] << (8 * (3 - i));
+    }
+
+    if(objOffset & 0x80000000)
+    {
+        GF_WARN("large offsets unhandled.");
+        return false;
+    }
+    else
+    {
+        gfPackInfo *cache[256] = {0};
+        gfPackInfo outInfo     = {0};
+        u64        indexRec    = objOffset;
+
+        gfRecurseInfo info = {0};
+        info.repository = repo->path;
+        info.packFile   = repo->packFiles[objPackId].data;
+        info.fileSize   = repo->packFiles[objPackId].size;
+        info.cache      = cache;
+        info.oidSize    = repo->oidSize;
+        info.hash       = hash;
+        info.index      = &indexRec;
+        info.outInfo    = &outInfo;
+        info.firstCall  = true;
+
+        if(!resolveObjRecurse(&info))
+        {
+            GF_ERROR("could not resolve '"PRI_SV"' recursively.", ARG_SV(hash));
+            return false;
+        }
+
+        GF_ASSERT(outInfo.type == GF_OBJ_COMMIT, "shouldn't ever resolve a non-commit "
+                  "object from here.");
+
+        GF_TRACE("resolved '"PRI_SV"' from resolveFromMIDX.", ARG_SV(hash));
+
+        StringView cpyHash = pdSVCpy(hash);
+
+        gfCommitInfo tmp = {0};
+
+        gfFreeCommit(commit);
+        readCommitFromPtr(outInfo.data, &tmp, cpyHash, outInfo.size);
+
+        pdArrPush(commitTable[firstTwo], tmp);
+
+        commit->hash          = pdSVCpy(tmp.hash);
+        commit->summary       = pdSVCpy(tmp.summary);
+        commit->authorName    = pdSVCpy(tmp.authorName);
+        commit->authorMail    = pdSVCpy(tmp.authorMail);
+        commit->committerName = pdSVCpy(tmp.committerName);
+        commit->committerMail = pdSVCpy(tmp.committerMail);
+        commit->authorTime    = tmp.authorTime;
+        commit->committerTime = tmp.committerTime;
+
+        if(tmp.parentHashes)
+        {
+            for(u64 j = 0; j < pdArrSize(tmp.parentHashes); ++j)
+            {
+                pdArrPush(commit->parentHashes, pdSVCpy(tmp.parentHashes[j]));
+            }
+        }
+    }
+
+    return true;
 }
 
 f_internal bool resolveFromPackfiles
@@ -1406,7 +1598,7 @@ f_internal bool resolveFromPackfiles
 
     if(repo->flags & GF_FLAG_MIDX_FILE)
     {
-        readMIDXFile(hash, repo->midxFile, commitTable, firstTwo);
+        return resolveFromMIDX(repo, hash, commit, commitTable, firstTwo);
     }
     else if(repo->flags & GF_FLAG_MIDX_DIR)
     {
@@ -1414,9 +1606,9 @@ f_internal bool resolveFromPackfiles
     }
 
     char pathBuf[GF_MAX_PATH];
-    StringView add    = pdCstrSV("/.git/objects/pack/multi-pack-index");
-    StringView midx   = pdSVConcat(repo->path, add, pathBuf);
-    StringView midxD  = pdSVConcat(midx, pdCstrSV(".d/"), pathBuf);
+    StringView add   = pdCstrSV("/.git/objects/pack/multi-pack-index");
+    StringView midx  = pdSVConcat(repo->path, add, pathBuf);
+    StringView midxD = pdSVConcat(midx, pdCstrSV(".d/"), pathBuf);
 
     if(pdVerifyPath(midx) == PD_TYPE_FILE)
     {
@@ -1430,14 +1622,13 @@ f_internal bool resolveFromPackfiles
             return false;
         }
 
-        readMIDXFile(hash, midxFile, commitTable, firstTwo);
-        repo->flags &= GF_FLAG_MIDX_FILE;
-        free(midxFile.data);
+        readMIDXFile(repo, hash, midxFile, commitTable, firstTwo);
+        repo->midxFile = midxFile;
+        return resolveFromMIDX(repo, hash, commit, commitTable, firstTwo);
     }
     else if(pdVerifyPath(midxD) == PD_TYPE_DIRECTORY)
     {
         readMIDXDir();
-        repo->flags &= GF_FLAG_MIDX_DIR;
     }
 
     GF_TRACE("fallback to reading all packfiles manually.");

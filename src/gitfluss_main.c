@@ -308,8 +308,11 @@ f_internal void threadProcessRepository
     StringView *missedQueue     = 0;
     StringView *seenHashes[256] = {0};
 
-    GF_ASSERT(commit.hash.data && commit.hash.size,
-              "initialized repository's head has no hash.");
+    if(!commit.hash.data && !commit.hash.size)
+    {
+        GF_ERROR("initialized repository's head has no hash.");
+        return;
+    }
 
     GF_ASSERT(commit.hash.size == repo.oidSize * 2, "commit's hash size %"PRIu64
               "does not match the expected size of %"PRIu64,
