@@ -1421,7 +1421,7 @@ f_internal void readMIDXFile
         }
     }
 
-    repo->flags &= GF_FLAG_MIDX_FILE;
+    repo->flags |= GF_FLAG_MIDX_FILE;
 }
 
 f_internal void readMIDXDir
