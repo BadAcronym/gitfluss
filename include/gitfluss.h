@@ -153,25 +153,41 @@ gfPackInfo;
 // oidSize :p
 typedef struct gfRecurseInfo
 {
-    StringView   repository;
-    u08          *packFile;
-    StringView   hash;
-    gfPackInfo   **cache;
-    u64          *index;
-    u08          oidSize;
-    u64          fileSize;
-    gfPackInfo   *outInfo;
-    bool         firstCall;
+    u08                *packFile;
+    StringView         hash;
+    pdArr(gfPackInfo*) cache;
+    u64                *index;
+    u08                oidSize;
+    u64                fileSize;
+    gfPackInfo         *outInfo;
+    bool               firstCall;
 }
 gfRecurseInfo;
 
 typedef struct gfObjectOffset
 {
     StringView hash;
-    u32        offset;
+    u64        offset;
     u32        packFileID;
 }
 gfObjectOffset;
+
+typedef struct gfCommitGraphLayer
+{
+    u64 fileOffset;
+    u64 fileSize;
+
+    u64 OIDFOffset;
+    u64 OIDLOffset;
+    u64 CDATOffset;
+    u64 EDGEOffset;
+    u64 BASEOffset;
+
+    u64 baseCommitCount;
+    u32 commitCount;
+    u08 baseGraphCount;
+}
+gfCommitGraphLayer;
 
 typedef struct gfCommitInfo
 {
@@ -194,36 +210,38 @@ typedef struct gfRepoThreadData
     u32               repoCount;
     u32               authorcount;
     StringView        repository;
-    StringView        *authorlist;
+    pdArr(StringView) authorlist;
     gfDisplaySettings *set;
 }
 gfRepoThreadData;
 
 typedef struct gfPackedThreadData
 {
-    u32          id;
-    StringView   idxPath;
-    gfCommitInfo **table;
-    gfThreadLock *tableLocks;
-    u08          oidSize;
+    u32                  id;
+    StringView           idxPath;
+    pdArr(gfCommitInfo*) table;
+    pdArr(gfThreadLock)  tableLocks;
+    u08                  oidSize;
 }
 gfPackedThreadData;
 
 typedef struct gfRepository
 {
-    StringView        path;
-    u08               oidSize;
-    StringView        fileList;
-    u32               fileCount;
-    u32               repoCount;
-    u08               flags;
-    BinBuffer         midxFile;
-    pdArr(StringView) idxFileNames;
-    pdArr(BinBuffer)  packFiles;
-    u64               midxOIDF;
-    u64               midxOIDL;
-    u64               midxOOFF;
-    u64               midxLOFF;
+    StringView                path;
+    u08                       oidSize;
+    StringView                fileList;
+    u32                       fileCount;
+    u32                       repoCount;
+    u08                       flags;
+    BinBuffer                 midxFile;
+    BinBuffer                 commitGraphFile;
+    pdArr(StringView)         idxFileNames;
+    pdArr(BinBuffer)          packFiles;
+    pdArr(gfCommitGraphLayer) commitGraphLayers;
+    u64                       midxOIDF;
+    u64                       midxOIDL;
+    u64                       midxOOFF;
+    u64                       midxLOFF;
 }
 gfRepository;
 
@@ -308,17 +326,18 @@ extern void gfReadArgs
 
 extern void gfInitRepository
 (
-    gfRepository *repo,
-    gfCommitInfo *head,
-    gfCommitInfo **commitTable
+    gfRepository          *repo,
+    gfCommitInfo          *head,
+    pdArr(gfObjectOffset) objof,
+    pdArr(gfCommitInfo*)  commitTable
 );
 
 extern bool gfGetCommitInfo
 (
-    gfRepository *repo,
-    StringView   hash,
-    gfCommitInfo *commit,
-    gfCommitInfo **table
+    gfRepository         *repo,
+    StringView           hash,
+    gfCommitInfo         *commit,
+    pdArr(gfCommitInfo*) commitTable
 );
 
 extern void gfFreeCommit

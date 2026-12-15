@@ -297,13 +297,16 @@ f_internal void threadProcessRepository
 
     bool anyAuthor = false;
 
-    gfCommitInfo *table[256] = {0};
+    pdArr(gfObjectOffset) objof = 0;
+    pdArrReserve(objof, 128);
+
+    pdArr(gfCommitInfo)table[256] = {0};
 
     gfCommitInfo commit = {0};
     gfRepository repo   = {0};
     repo.path           = data->repository;
     repo.repoCount      = repoCount;
-    gfInitRepository(&repo, &commit, table);
+    gfInitRepository(&repo, &commit, objof, table);
 
     pdArr(StringView) missedQueue     = 0;
     pdArr(StringView) seenHashes[256] = {0};
