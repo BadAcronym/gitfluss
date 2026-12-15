@@ -861,12 +861,10 @@ f_internal bool resolveObjRecurse
     u64        fileSize   = info->fileSize;
     gfPackInfo *outInfo   = info->outInfo;
 
-    GF_ASSERT(cache, "no cache present, cannot resolve recursively.");
-
     outInfo->offset = entryStart;
 
     u08        lastTwo = entryStart & 0xFF;
-    gfPackInfo *arr    = cache[lastTwo];
+    gfPackInfo *arr    = cache ? cache[lastTwo] : 0;
     if(arr)
     {
         u64 arrSize = pdArrSize(arr);
@@ -983,7 +981,10 @@ f_internal bool resolveObjRecurse
         outInfo->offset = entryStart;
         GF_TRACE("CACHING OBJECT (COMMIT) FOR OFFSET: %"PRIu64, outInfo->offset);
 
-        pdArrPush(cache[lastTwo], *outInfo);
+        if(cache)
+        {
+            pdArrPush(cache[lastTwo], *outInfo);
+        }
         return true;
     }
     else if(outInfo->type == GF_OBJ_OFS_DELTA)
@@ -1042,7 +1043,10 @@ f_internal bool resolveObjRecurse
         outInfo->offset = entryStart;
         GF_TRACE("CACHING OBJECT (OFS_DELTA) FOR OFFSET: %"PRIu64, outInfo->offset);
 
-        pdArrPush(cache[lastTwo], *outInfo);
+        if(cache)
+        {
+            pdArrPush(cache[lastTwo], *outInfo);
+        }
         return true;
     }
     else if(outInfo->type == GF_OBJ_REF_DELTA)
@@ -1088,7 +1092,10 @@ f_internal bool resolveObjRecurse
         outInfo->offset = entryStart;
         GF_TRACE("CACHING OBJECT (REF_DELTA) FOR OFFSET: U64MAX");
 
-        pdArrPush(cache[U64MAX & 0xFF], *outInfo);
+        if(cache)
+        {
+            pdArrPush(cache[U64MAX & 0xFF], *outInfo);
+        }
         return true;
     }
 
@@ -1279,9 +1286,7 @@ f_internal void readMIDXFile
 (
     gfRepository *repo,
     StringView   hash,
-    BinBuffer    midxFile,
-    gfCommitInfo **commitTable,
-    u08          firstTwo
+    BinBuffer    midxFile
 ){
     u64 index = 0;
     for(; index < 4; ++index)
@@ -1420,8 +1425,6 @@ f_internal void readMIDXFile
             GF_TRACE("RIDX skipped.");
         }
     }
-
-    repo->flags |= GF_FLAG_MIDX_FILE;
 }
 
 f_internal void readMIDXDir
@@ -1435,18 +1438,16 @@ f_internal void readMIDXDir
     //
 }
 
-// PERF: i mean, this works, but if we don't make a more tailored resolveobjrecurse,
-// it's gonna stay real, real bad.
-f_internal bool resolveFromMIDX
+f_internal bool objectsFromMIDX
 (
-    gfRepository *repo,
-    StringView   hash,
-    gfCommitInfo *commit,
-    gfCommitInfo **commitTable,
-    u08          firstTwo
+    gfRepository   *repo,
+    StringView     head,
+    gfObjectOffset *objof,
+    gfCommitInfo   **commitTable,
+    u08            firstTwo
 ){
     GF_ASSERT(repo->midxFile.data && repo->midxFile.size, "repo->midxFile is NULL.");
-    GF_ASSERT(hash.data && hash.size, "hash is NULL.");
+    GF_ASSERT(head.data && head.size, "HEAD is NULL.");
 
     u08 *oidfData = repo->midxFile.data + repo->midxOIDF;
     u08 *oidlData = repo->midxFile.data + repo->midxOIDL;
@@ -1456,132 +1457,110 @@ f_internal bool resolveFromMIDX
 
     for(u08 i = 0; i < repo->oidSize; ++i)
     {
-        numericalHash[i] = gfTwoCharsToByte(hash.data[i * 2], hash.data[i * 2 + 1]);
+        numericalHash[i] = gfTwoCharsToByte(head.data[i * 2], head.data[i * 2 + 1]);
     }
 
-    u32 lo = 0;
-    if(firstTwo)
+    // TODO: 1. find commit-graph position of HEAD.
+    // TODO: 2. Walk CDAT parent positions, marking visited commits. For each visited
+    // position, get hash from OIDL. The commit-graph has sorted commit hashes and
+    // positional parent links, so hash lookup for the tip is required, ancestry
+    // traversal follows positions.
+
+    // TODO: 3. Use these hashes below to find packId, offset
+
+    for(size h = 0; h < pdArrSize(hashes); ++h)
     {
+        numericalHash = hashes[h];
+
+        u32 lo = 0;
+        if(firstTwo)
+        {
+            u08 index  = 0;
+            u08 *start = (oidfData + (firstTwo - 1) * 4);
+            for(u08 i = 0; i < 4; ++i)
+            {
+                lo |= (u32)(start[index++]) << (8 * (3 - i));
+            }
+        }
+
+        u32 hi     = 0;
         u08 index  = 0;
-        u08 *start = (oidfData + (firstTwo - 1) * 4);
+        u08 *start = oidfData + firstTwo * 4;
         for(u08 i = 0; i < 4; ++i)
         {
-            lo |= (u32)(start[index++]) << (8 * (3 - i));
+            hi |= (u32)(start[index++]) << (8 * (3 - i));
         }
-    }
 
-    u32 hi     = 0;
-    u08 index  = 0;
-    u08 *start = oidfData + firstTwo * 4;
-    for(u08 i = 0; i < 4; ++i)
-    {
-        hi |= (u32)(start[index++]) << (8 * (3 - i));
-    }
+        u32 left  = lo;
+        u32 right = hi;
 
-    u32 left  = lo;
-    u32 right = hi;
-
-    while(left < right)
-    {
-        u32 mid    = left + (right - left) / 2;
-        u08 *maybe = oidlData + mid * repo->oidSize;
-        if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
+        while(left < right)
         {
-            left = mid + 1;
+            u32 mid    = left + (right - left) / 2;
+            u08 *maybe = oidlData + mid * repo->oidSize;
+            if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
+            {
+                left = mid + 1;
+            }
+            else
+            {
+                right = mid;
+            }
         }
-        else
+
+        if(left >= hi)
         {
-            right = mid;
-        }
-    }
-
-    if(left >= hi)
-    {
-        GF_ERROR("Couldn't find hash in MIDX.");
-        return false;
-    }
-
-    u08 *maybe = oidlData + left * repo->oidSize;
-    if(memcmp(maybe, numericalHash, repo->oidSize))
-    {
-        GF_ERROR("Couldn't find hash in MIDX.");
-        return false;
-    }
-
-    u08 *entry = ooffData + left * 8;
-
-    index = 0;
-    u32 objPackId = 0;
-    for(u08 i = 0; i < 4; ++i)
-    {
-        objPackId |= (u32)entry[index++] << (8 * (3 - i));
-    }
-
-    u32 objOffset = 0;
-    for(u08 i = 0; i < 4; ++i)
-    {
-        objOffset |= (u32)entry[index++] << (8 * (3 - i));
-    }
-
-    if(objOffset & 0x80000000)
-    {
-        GF_WARN("large offsets unhandled.");
-        return false;
-    }
-    else
-    {
-        gfPackInfo *cache[256] = {0};
-        gfPackInfo outInfo     = {0};
-        u64        indexRec    = objOffset;
-
-        gfRecurseInfo info = {0};
-        info.repository = repo->path;
-        info.packFile   = repo->packFiles[objPackId].data;
-        info.fileSize   = repo->packFiles[objPackId].size;
-        info.cache      = cache;
-        info.oidSize    = repo->oidSize;
-        info.hash       = hash;
-        info.index      = &indexRec;
-        info.outInfo    = &outInfo;
-        info.firstCall  = true;
-
-        if(!resolveObjRecurse(&info))
-        {
-            GF_ERROR("could not resolve '"PRI_SV"' recursively.", ARG_SV(hash));
+            GF_ERROR("Couldn't find hash in MIDX.");
             return false;
         }
 
-        GF_ASSERT(outInfo.type == GF_OBJ_COMMIT, "shouldn't ever resolve a non-commit "
-                  "object from here.");
-
-        GF_TRACE("resolved '"PRI_SV"' from resolveFromMIDX.", ARG_SV(hash));
-
-        StringView cpyHash = pdSVCpy(hash);
-
-        gfCommitInfo tmp = {0};
-
-        gfFreeCommit(commit);
-        readCommitFromPtr(outInfo.data, &tmp, cpyHash, outInfo.size);
-
-        pdArrPush(commitTable[firstTwo], tmp);
-
-        commit->hash          = pdSVCpy(tmp.hash);
-        commit->summary       = pdSVCpy(tmp.summary);
-        commit->authorName    = pdSVCpy(tmp.authorName);
-        commit->authorMail    = pdSVCpy(tmp.authorMail);
-        commit->committerName = pdSVCpy(tmp.committerName);
-        commit->committerMail = pdSVCpy(tmp.committerMail);
-        commit->authorTime    = tmp.authorTime;
-        commit->committerTime = tmp.committerTime;
-
-        if(tmp.parentHashes)
+        u08 *maybe = oidlData + left * repo->oidSize;
+        if(memcmp(maybe, numericalHash, repo->oidSize))
         {
-            for(u64 j = 0; j < pdArrSize(tmp.parentHashes); ++j)
-            {
-                pdArrPush(commit->parentHashes, pdSVCpy(tmp.parentHashes[j]));
-            }
+            GF_ERROR("Couldn't find hash in MIDX.");
+            return false;
+        }
+
+        u08 *entry = ooffData + left * 8;
+
+        index = 0;
+        u32 objPackID = 0;
+        for(u08 i = 0; i < 4; ++i)
+        {
+            objPackID |= (u32)entry[index++] << (8 * (3 - i));
+        }
+
+        u32 objOffset = 0;
+        for(u08 i = 0; i < 4; ++i)
+        {
+            objOffset |= (u32)entry[index++] << (8 * (3 - i));
+        }
+
+        if(objOffset & 0x80000000)
+        {
+            GF_WARN("large offsets unhandled.");
+            return false;
+        }
+        else
+        {
+            char hashBuf[repo->oidSize];
+            gfValueToHex(numericalHash, repo->oidSize, hashBuf);
+
+            StringView hash;
+            hash.data = hashBuf;
+            hash.size = repo->oidSize;
+
+            gfObjectOffset pair;
+            pair.offset     = objOffset;
+            pair.hash       = pdSVCpy(hash);
+            pair.packFileID = objPackID;
+
+            pdArrPush(objof, pair);
         }
     }
+
+    pdArrSortStructs(objof, packFileID);
+    pdArrSortStructs(objof, offset);
 
     return true;
 }
@@ -1590,20 +1569,10 @@ f_internal bool resolveFromPackfiles
 (
     gfRepository *repo,
     StringView   hash,
-    gfCommitInfo *commit,
     gfCommitInfo **commitTable,
     u08          firstTwo
 ){
     GF_ASSERT(commitTable, "cannot work with a nullptr commitTable.");
-
-    if(repo->flags & GF_FLAG_MIDX_FILE)
-    {
-        return resolveFromMIDX(repo, hash, commit, commitTable, firstTwo);
-    }
-    else if(repo->flags & GF_FLAG_MIDX_DIR)
-    {
-        readMIDXDir();
-    }
 
     char pathBuf[GF_MAX_PATH];
     StringView add   = pdCstrSV("/.git/objects/pack/multi-pack-index");
@@ -1622,9 +1591,10 @@ f_internal bool resolveFromPackfiles
             return false;
         }
 
-        readMIDXFile(repo, hash, midxFile, commitTable, firstTwo);
+        readMIDXFile(repo, hash, midxFile);
         repo->midxFile = midxFile;
-        return resolveFromMIDX(repo, hash, commit, commitTable, firstTwo);
+        objectsFromMIDX(repo, hash, objof, commitTable, firstTwo);
+        return readCommitsFromOffsets(path, objof, cache, table, oidSize);
     }
     else if(pdVerifyPath(midxD) == PD_TYPE_DIRECTORY)
     {
@@ -1826,15 +1796,9 @@ bool gfGetCommitInfo
         return true;
     }
 
-    GF_TRACE("object not found under .git/objects/%"PRIx8"/... looking in packfiles...",
-             firstTwo);
-
-    if(!resolveFromPackfiles(repo, hash, commit, commitTable, firstTwo))
-    {
-        GF_ERROR("could not find commit with hash '"PRI_SV"' anywhere.", ARG_SV(hash));
-        pdSVFree(&hashStart);
-        return false;
-    }
+    GF_ERROR("could not find commit with hash '"PRI_SV"' anywhere.", ARG_SV(hash));
+    pdSVFree(&hashStart);
+    return false;
 
     pdSVFree(&hashStart);
     return true;
@@ -1985,6 +1949,11 @@ void gfInitRepository
     hash.size = repo->oidSize * 2;
     GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(hash));
     gfGetCommitInfo(repo, hash, head, commitTable);
+
+    if(!resolveFromPackfiles(repo, hash, commitTable, firstTwo))
+    {
+        GF_ERROR("failed to resolve commits from packfiles.");
+    }
 
     pdSVFree(&configFile);
     pdSVFree(&headFile);

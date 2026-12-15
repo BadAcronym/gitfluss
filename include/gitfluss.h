@@ -71,9 +71,6 @@
 #define GF_OBJ_OFS_DELTA 6
 #define GF_OBJ_REF_DELTA 7
 
-#define GF_FLAG_MIDX_FILE 0x01
-#define GF_FLAG_MIDX_DIR  0x02
-
 typedef struct gfConf
 {
     StringView repositories;
@@ -171,6 +168,7 @@ typedef struct gfObjectOffset
 {
     StringView hash;
     u32        offset;
+    u32        packFileID;
 }
 gfObjectOffset;
 
