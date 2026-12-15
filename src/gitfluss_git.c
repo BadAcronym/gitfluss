@@ -470,154 +470,6 @@ f_internal gfObjectOffset *readIDXV2
     return objof;
 }
 
-// this function is not very good, but I can't really be bothered right now to make it
-// not suck. reading the MIDX would be an improvement.
-f_internal gfHashLocation findObjectOffset
-(
-    StringView objectsPath,
-    StringView hash
-){
-    gfHashLocation loc = {0};
-
-    char packBuf[GF_MAX_PATH];
-    StringView pack = pdCstrSV("/pack/");
-
-    pack = pdSVConcat(objectsPath, pack, packBuf);
-
-    char       listBuf[GF_MAX_PATH * 2];
-    StringView list          = pdListFiles(pack, listBuf);
-    u64        fileCount     = pdSVCountByDelim(list, ';');
-
-    StringView fileBuf[fileCount];
-    for(u64 i = 0; i < fileCount; ++i)
-    {
-        fileBuf[i].data = 0;
-        fileBuf[i].size = 0;
-    }
-
-    pdSVSeparateByDelim(list, fileBuf, ';', fileCount);
-
-    for(u64 f = 0; f < fileCount; ++f)
-    {
-        if(pdSVFind(idxIdent, fileBuf[f]))
-        {
-            char tmpBuf[GF_MAX_PATH];
-            StringView idxPath = pdSVConcat(pack, fileBuf[f], tmpBuf);
-
-            BinBuffer idxFileBuf = pdReadBinFile(tmpBuf);
-            if(!idxFileBuf.data)
-            {
-                GF_ERROR("failed to open idxFile from findObjectOffset.");
-                return (gfHashLocation){0};
-            }
-
-            bool v2   = true;
-            for(u08 i = 0; i < 4; ++i)
-            {
-                if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
-                {
-                    v2 = false;
-                }
-            }
-
-            u64 index = 4;
-            u32 foundIndex = U32MAX;
-
-            if(v2)
-            {
-                u32 version = 0;
-                for(u08 i = 0; i < 4; ++i)
-                {
-                    version |= (u32)idxFileBuf.data[index++] << ((3 - i) * 8);
-                }
-
-                if(version != 2)
-                {
-                    GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
-                    return (gfHashLocation){0};
-                }
-
-                u32 fanout[256] = {0};
-                if(!readIDXFanout(idxFileBuf.data, &index, fanout))
-                {
-                    GF_ERROR("could not read fanouts of v2 IDX file.");
-                    return (gfHashLocation){0};
-                }
-
-                for(u32 i = 0; i < fanout[255]; ++i)
-                {
-                    char nameBuf[hash.size];
-                    gfValueToHex(&idxFileBuf.data[index], (u08)(hash.size / 2),
-                                 nameBuf);
-                    index += (u08)hash.size / 2;
-
-                    StringView name = {0};
-                    name.data = nameBuf;
-                    name.size = hash.size;
-
-                    if(pdSVSame(hash, name))
-                    {
-                        GF_TRACE("FOUND OBJECT '"PRI_SV"' IN FILE '"PRI_SV
-                                 "' AT INDEX %"PRIu32,
-                                 ARG_SV(hash), ARG_SV(idxPath), i);
-                        foundIndex = i;
-                        break;
-                    }
-                }
-
-                u64 offsetTablePos = 8 + 256 * 4 + fanout[255] * hash.size / 2 +
-                                     fanout[255] * 4;
-                u64 entryPos = offsetTablePos + (u64)foundIndex * 4;
-
-                index = entryPos;
-                // if(fseek(idxFile, (long)entryPos, SEEK_SET) != 0)
-                // {
-                //     GF_ERROR("could not seek to object offset.");
-                //     fclose(idxFile);
-                //     return (gfHashLocation){0};
-                // }
-
-                u32 offset = 0;
-                for(u08 j = 0; j < 4; ++j)
-                {
-                    offset |= (u32)(idxFileBuf.data[index++] << (8 * (3 - j)));
-                }
-
-                if(offset & 0x80000000)
-                {
-                    offset &= 0x7FFFFFFF;
-                    // TODO: do something with these
-                    GF_WARN("object offset via index into large offset table unhandled:"
-                            " %" PRIu32, offset);
-                    return (gfHashLocation){0};
-                }
-
-                char packFileBuf[idxPath.size + 2];
-                packFileBuf[idxPath.size + 1] = '\0';
-
-                pdSVTrim(&idxPath, 3, SV_RIGHT);
-                pdSVConcat(idxPath, pdCstrSV("pack"), packFileBuf);
-
-                StringView packFile = pdCstrSV(packFileBuf);
-
-                loc.index        = offset;
-                loc.packFilePath = pdSVCpy(packFile);
-            }
-            else
-            {
-                //
-                GF_ERROR("IDX v1 from findObjectOffset unhandled.");
-                //
-            }
-
-            free(idxFileBuf.data);
-            return loc;
-        }
-    }
-
-    return (gfHashLocation){0};
-}
-
 f_internal u64 readDeltaSize
 (
     u08 *buf,
@@ -853,13 +705,13 @@ f_internal bool resolveObjRecurse
 (
     gfRecurseInfo *info
 ){
-    u64        entryStart = *info->index;
-    gfPackInfo **cache    = info->cache;
-    u08        *packFile  = info->packFile;
-    u64        *index     = info->index;
-    u08        oidSize    = info->oidSize;
-    u64        fileSize   = info->fileSize;
-    gfPackInfo *outInfo   = info->outInfo;
+    u64                entryStart = *info->index;
+    pdArr(gfPackInfo*) cache      = info->cache;
+    u08                *packFile  = info->packFile;
+    u64                *index     = info->index;
+    u08                oidSize    = info->oidSize;
+    u64                fileSize   = info->fileSize;
+    gfPackInfo         *outInfo   = info->outInfo;
 
     outInfo->offset = entryStart;
 
@@ -894,7 +746,8 @@ f_internal bool resolveObjRecurse
             return true;
         }
 
-        gfHashLocation result = findObjectOffset(info->repository, info->hash);
+        // TODO: use MIDX lookup for this, packfile id will be provided
+        result = findObjectOffset(info->repository, info->hash);
 
         char packFileBuf[result.packFilePath.size + 1];
         pdSVCstr(result.packFilePath, packFileBuf);
@@ -1104,12 +957,12 @@ f_internal bool resolveObjRecurse
 
 f_internal void readCommitsFromOffsets
 (
-    StringView     path,
-    gfObjectOffset *objof,
-    gfPackInfo     **cache,
-    gfCommitInfo   **table,
-    gfThreadLock   *tableLocks,
-    u08            oidSize
+    StringView            path,
+    pdArr(gfObjectOffset) objof,
+    pdArr(gfPackInfo*)    cache,
+    pdArr(gfCommitInfo*)  table,
+    gfThreadLock          *tableLocks,
+    u08                   oidSize
 ){
     char pathCstr[path.size + 1];
     pdSVCstr(path, pathCstr);
@@ -1317,7 +1170,7 @@ f_internal void readMIDXFile
 
     GF_ASSERT(midxCount == 0, "expected 0.");
 
-    StringView *idxFiles = 0;
+    pdArr(StringView) idxFiles = 0;
     pdArrReserve(idxFiles, 2);
 
     u32 numPackfiles = 0;
@@ -1425,6 +1278,8 @@ f_internal void readMIDXFile
             GF_TRACE("RIDX skipped.");
         }
     }
+
+    repo->midxFile = midxFile;
 }
 
 f_internal void readMIDXDir
@@ -1440,11 +1295,10 @@ f_internal void readMIDXDir
 
 f_internal bool objectsFromMIDX
 (
-    gfRepository   *repo,
-    StringView     head,
-    gfObjectOffset *objof,
-    gfCommitInfo   **commitTable,
-    u08            firstTwo
+    gfRepository          *repo,
+    StringView            head,
+    pdArr(gfObjectOffset) objof,
+    pdArr(gfCommitInfo*)  commitTable
 ){
     GF_ASSERT(repo->midxFile.data && repo->midxFile.size, "repo->midxFile is NULL.");
     GF_ASSERT(head.data && head.size, "HEAD is NULL.");
@@ -1453,12 +1307,14 @@ f_internal bool objectsFromMIDX
     u08 *oidlData = repo->midxFile.data + repo->midxOIDL;
     u08 *ooffData = repo->midxFile.data + repo->midxOOFF;
 
-    u08 numericalHash[repo->oidSize];
+    u08 *numericalHash = malloc(repo->oidSize);
 
     for(u08 i = 0; i < repo->oidSize; ++i)
     {
         numericalHash[i] = gfTwoCharsToByte(head.data[i * 2], head.data[i * 2 + 1]);
     }
+
+    pdArr(u08*) hashes = 0;
 
     // TODO: 1. find commit-graph position of HEAD.
     // TODO: 2. Walk CDAT parent positions, marking visited commits. For each visited
@@ -1466,17 +1322,16 @@ f_internal bool objectsFromMIDX
     // positional parent links, so hash lookup for the tip is required, ancestry
     // traversal follows positions.
 
-    // TODO: 3. Use these hashes below to find packId, offset
-
+    free(numericalHash);
     for(size h = 0; h < pdArrSize(hashes); ++h)
     {
         numericalHash = hashes[h];
 
         u32 lo = 0;
-        if(firstTwo)
+        if(numericalHash[0])
         {
             u08 index  = 0;
-            u08 *start = (oidfData + (firstTwo - 1) * 4);
+            u08 *start = (oidfData + (numericalHash[0] - 1) * 4);
             for(u08 i = 0; i < 4; ++i)
             {
                 lo |= (u32)(start[index++]) << (8 * (3 - i));
@@ -1485,7 +1340,7 @@ f_internal bool objectsFromMIDX
 
         u32 hi     = 0;
         u08 index  = 0;
-        u08 *start = oidfData + firstTwo * 4;
+        u08 *start = oidfData + numericalHash[0] * 4;
         for(u08 i = 0; i < 4; ++i)
         {
             hi |= (u32)(start[index++]) << (8 * (3 - i));
@@ -1567,10 +1422,10 @@ f_internal bool objectsFromMIDX
 
 f_internal bool resolveFromPackfiles
 (
-    gfRepository *repo,
-    StringView   hash,
-    gfCommitInfo **commitTable,
-    u08          firstTwo
+    gfRepository         *repo,
+    StringView           hash,
+    pdArr(gfCommitInfo*) commitTable,
+    u08                  firstTwo
 ){
     GF_ASSERT(commitTable, "cannot work with a nullptr commitTable.");
 
@@ -1592,8 +1447,7 @@ f_internal bool resolveFromPackfiles
         }
 
         readMIDXFile(repo, hash, midxFile);
-        repo->midxFile = midxFile;
-        objectsFromMIDX(repo, hash, objof, commitTable, firstTwo);
+        objectsFromMIDX(repo, hash, objof, commitTable);
         return readCommitsFromOffsets(path, objof, cache, table, oidSize);
     }
     else if(pdVerifyPath(midxD) == PD_TYPE_DIRECTORY)
@@ -1669,38 +1523,7 @@ f_internal bool resolveFromPackfiles
         gfWaitThread(threads[i]);
     }
 
-    if(!commitTable[firstTwo])
-    {
-        return false;
-    }
-
-    for(u64 i = 0; i < pdArrSize(commitTable[firstTwo]); ++i)
-    {
-        gfCommitInfo tmp = commitTable[firstTwo][i];
-        if(pdSVSame(hash, tmp.hash))
-        {
-            commit->hash          = pdSVCpy(tmp.hash);
-            commit->summary       = pdSVCpy(tmp.summary);
-            commit->authorName    = pdSVCpy(tmp.authorName);
-            commit->authorMail    = pdSVCpy(tmp.authorMail);
-            commit->committerName = pdSVCpy(tmp.committerName);
-            commit->committerMail = pdSVCpy(tmp.committerMail);
-            commit->authorTime    = tmp.authorTime;
-            commit->committerTime = tmp.committerTime;
-
-            if(tmp.parentHashes)
-            {
-                for(u64 j = 0; j < pdArrSize(tmp.parentHashes); ++j)
-                {
-                    pdArrPush(commit->parentHashes, pdSVCpy(tmp.parentHashes[j]));
-                }
-            }
-
-            return true;
-        }
-    }
-
-    return false;
+    return true;
 }
 
 bool gfGetCommitInfo

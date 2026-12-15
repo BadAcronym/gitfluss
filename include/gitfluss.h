@@ -2,6 +2,7 @@
 #define GF_HEADER
 
 #include "pd_util.h"
+#include "pd_dyn_arr.h"
 #include "pd_string_view.h"
 
 #include <inttypes.h>
@@ -174,15 +175,15 @@ gfObjectOffset;
 
 typedef struct gfCommitInfo
 {
-    StringView hash;
-    StringView summary;
-    StringView *parentHashes;
-    StringView authorName;
-    StringView authorMail;
-    StringView committerName;
-    StringView committerMail;
-    i64        authorTime;
-    i64        committerTime;
+    StringView        hash;
+    StringView        summary;
+    pdArr(StringView) parentHashes;
+    StringView        authorName;
+    StringView        authorMail;
+    StringView        committerName;
+    StringView        committerMail;
+    i64               authorTime;
+    i64               committerTime;
 }
 gfCommitInfo;
 
@@ -210,29 +211,21 @@ gfPackedThreadData;
 
 typedef struct gfRepository
 {
-    StringView   path;
-    gfCommitInfo *packedCommits;
-    u08          oidSize;
-    StringView   fileList;
-    u32          fileCount;
-    u32          repoCount;
-    u08          flags;
-    BinBuffer    midxFile;
-    StringView   *idxFileNames;
-    BinBuffer    *packFiles;
-    u64          midxOIDF;
-    u64          midxOIDL;
-    u64          midxOOFF;
-    u64          midxLOFF;
+    StringView        path;
+    u08               oidSize;
+    StringView        fileList;
+    u32               fileCount;
+    u32               repoCount;
+    u08               flags;
+    BinBuffer         midxFile;
+    pdArr(StringView) idxFileNames;
+    pdArr(BinBuffer)  packFiles;
+    u64               midxOIDF;
+    u64               midxOIDL;
+    u64               midxOOFF;
+    u64               midxLOFF;
 }
 gfRepository;
-
-typedef struct gfHashLocation
-{
-    StringView packFilePath;
-    u64        index;
-}
-gfHashLocation;
 
 extern u08 gfTwoCharsToByte
 (

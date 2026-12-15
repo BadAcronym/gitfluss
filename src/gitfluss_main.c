@@ -305,8 +305,8 @@ f_internal void threadProcessRepository
     repo.repoCount      = repoCount;
     gfInitRepository(&repo, &commit, table);
 
-    StringView *missedQueue     = 0;
-    StringView *seenHashes[256] = {0};
+    pdArr(StringView) missedQueue     = 0;
+    pdArr(StringView) seenHashes[256] = {0};
 
     if(!commit.hash.data && !commit.hash.size)
     {
