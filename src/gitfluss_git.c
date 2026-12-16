@@ -904,7 +904,7 @@ f_internal bool findObjectOffset
     gfRepository *repo,
     StringView   hash,
     u64          *offset,
-    u32          *packFileID
+    BinBuffer    *packFile
 ){
     char packBuf[GF_MAX_PATH];
 
@@ -1028,6 +1028,14 @@ f_internal bool findObjectOffset
 
                 pdSVTrim(&idxPath, 3, SV_RIGHT);
                 pdSVConcat(idxPath, pdCstrSV("pack"), packFileBuf);
+
+                *offset   = finalOff;
+                *packFile = pdReadBinFile(packFileBuf);
+                if(!packFile)
+                {
+                    GF_ERROR("failed to read packFile in findObjectOffset.");
+                    return false;
+                }
             }
             else
             {
@@ -1037,8 +1045,6 @@ f_internal bool findObjectOffset
             }
 
             free(idxFileBuf.data);
-
-            *offset = finalOff;
         }
     }
 
@@ -1090,10 +1096,10 @@ f_internal bool resolveObjRecurse
             return true;
         }
 
-        u64 offset     = 0;
-        u32 packFileID = 0;
+        u64       offset;
+        BinBuffer readPack;
 
-        if(!findObjectOffset(info->repo, info->hash, &offset, &packFileID))
+        if(!findObjectOffset(info->repo, info->hash, &offset, &readPack))
         {
             GF_ERROR("failed in findObjectOffset.");
             return false;
@@ -1104,8 +1110,8 @@ f_internal bool resolveObjRecurse
         u64        *savedIndex    = info->index;
         StringView  savedHash     = info->hash;
 
-        info->packFile = info->repo->packFiles[packFileID].data;
-        info->fileSize = info->repo->packFiles[packFileID].size;
+        info->packFile = readPack.data;
+        info->fileSize = readPack.size;
         info->index    = &offset;
 
         bool success = resolveObjRecurse(info);
@@ -1563,6 +1569,115 @@ f_internal bool findObjectInMIDX
     return true;
 }
 
+f_internal bool findObjectInCommitGraph
+(
+    gfRepository *repo,
+    u08          *numericalHash,
+    u32          *position
+){
+    if(!repo || !repo->commitGraphFile.data ||
+       !numericalHash || !position)
+    {
+        GF_ERROR("null repo, commitGraphFile, hash, or position.");
+        return false;
+    }
+
+    if(repo->oidSize != 20 && repo->oidSize != 32)
+    {
+        GF_ERROR("unsupported object ID size.");
+        return false;
+    }
+
+    if(!repo->commitGraphLayers || !pdArrSize(repo->commitGraphLayers))
+    {
+        GF_ERROR("commit-graph layers are empty.");
+        return false;
+    }
+
+    u64 arrSize = pdArrSize(repo->commitGraphLayers);
+    for(size layerIndex = 0; layerIndex < arrSize; ++layerIndex)
+    {
+        gfCommitGraphLayer *layer = &repo->commitGraphLayers[layerIndex];
+
+        if(layer->OIDFOffset > repo->commitGraphFile.size ||
+           repo->commitGraphFile.size - layer->OIDFOffset < 256u * 4u
+        ){
+            GF_ERROR("OIDF chunk out of bounds.");
+            return false;
+        }
+        else if(layer->OIDLOffset > repo->commitGraphFile.size ||
+                layer->commitCount > (repo->commitGraphFile.size - layer->OIDLOffset) /
+                repo->oidSize
+        ){
+            GF_ERROR("OIDL chunk out of bounds.");
+            return false;
+        }
+
+        u08 *graphOIDF = repo->commitGraphFile.data + layer->OIDFOffset;
+        u08 *graphOIDL = repo->commitGraphFile.data + layer->OIDLOffset;
+
+        u32 bucket = numericalHash[0];
+        u32 lo     = 0;
+        u32 hi     = 0;
+
+        if(bucket)
+        {
+            u08 *start = graphOIDF + (bucket - 1) * 4;
+            for(u08 i = 0; i < 4; ++i)
+            {
+                lo |= (u32)start[i] << (8 * (3 - i));
+            }
+        }
+
+        u08 *start = graphOIDF + bucket * 4;
+        for(u08 i = 0; i < 4; ++i)
+        {
+            hi |= (u32)start[i] << (8 * (3 - i));
+        }
+
+        if(lo > hi || hi > layer->commitCount)
+        {
+            GF_ERROR("invalid commit-graph fanout values.");
+            return false;
+        }
+
+        u32 left  = lo;
+        u32 right = hi;
+
+        while(left < right)
+        {
+            u32 mid    = left + (right - left) / 2;
+            u08 *maybe = graphOIDL + (u64)mid * repo->oidSize;
+
+            if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
+            {
+                left = mid + 1;
+            }
+            else
+            {
+                right = mid;
+            }
+        }
+
+        if(left < hi && !memcmp(graphOIDL + (u64)left * repo->oidSize,
+                                numericalHash, repo->oidSize)
+        ){
+            u64 globalPosition = layer->baseCommitCount + left;
+
+            if(globalPosition > 0xFFFFFFFF)
+            {
+                GF_ERROR("commit position is out of range.");
+                return false;
+            }
+
+            *position = (u32)globalPosition;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
 (
     gfRepository          *repo,
@@ -1584,20 +1699,19 @@ f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
        head.size != repo->oidSize * 2)
     {
         GF_ERROR("HEAD hash length does not match repository object ID size.");
-        return false;
+        return 0;
     }
 
     u08 *headHash = malloc(repo->oidSize);
     if(!headHash)
     {
         GF_ERROR("couldn't allocate HEAD hash.");
-        return false;
+        return 0;
     }
 
     for(u08 i = 0; i < repo->oidSize; ++i)
     {
-        headHash[i] = gfTwoCharsToByte(head.data[i * 2],
-                                       head.data[i * 2 + 1]);
+        headHash[i] = gfTwoCharsToByte(head.data[i * 2], head.data[i * 2 + 1]);
     }
 
     u64 totalCommitCount = 0;
@@ -1610,77 +1724,17 @@ f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
     {
         GF_ERROR("invalid commit count in commit-graph.");
         free(headHash);
-        return false;
+        return 0;
     }
 
-    u32  headPosition = 0;
-    bool foundHead    = false;
+    u32 headPosition = 0;
 
-    size numLayers = pdArrSize(repo->commitGraphLayers);
-
-    for(size layerIndex = 0; !foundHead && layerIndex < numLayers; ++layerIndex)
+    // CURRENT: need to change this into a fallback that reads the history until we find
+    // a commit that is actually in the commit graph.
+    if(!findObjectInCommitGraph(repo, headHash, &headPosition))
     {
-        gfCommitGraphLayer *layer = &repo->commitGraphLayers[layerIndex];
-
-        u08 *graphOIDF = repo->commitGraphFile.data + layer->OIDFOffset;
-        u08 *graphOIDL = repo->commitGraphFile.data + layer->OIDLOffset;
-
-        u32 bucket = headHash[0];
-        u32 lo     = 0;
-        u32 hi     = 0;
-
-        if(bucket)
-        {
-            u08 *start = graphOIDF + (bucket - 1) * 4;
-            for(u08 i = 0; i < 4; ++i)
-            {
-                lo |= (u32)start[i] << (8 * (3 - i));
-            }
-        }
-
-        u08 *start = graphOIDF + bucket * 4;
-        for(u08 i = 0; i < 4; ++i)
-        {
-            hi |= (u32)start[i] << (8 * (3 - i));
-        }
-
-        u32 left  = lo;
-        u32 right = hi;
-
-        while(left < right)
-        {
-            u32 mid    = left      + (right   - left) / 2;
-            u08 *maybe = graphOIDL + (u64)mid * repo->oidSize;
-
-            if(memcmp(maybe, headHash, repo->oidSize) < 0)
-            {
-                left = mid + 1;
-            }
-            else
-            {
-                right = mid;
-            }
-        }
-
-        if(left < hi &&
-           !memcmp(graphOIDL + (u64)left * repo->oidSize, headHash, repo->oidSize)
-        ){
-            u64 position = layer->baseCommitCount + left;
-            if(position >= totalCommitCount)
-            {
-                GF_ERROR("HEAD position is out of commit-graph range.");
-                return false;
-            }
-
-            headPosition = (u32)position;
-            foundHead    = true;
-        }
-    }
-
-    free(headHash);
-
-    if(!foundHead)
-    {
+        GF_ERROR("couldn't find HEAD in the commit graph.");
+        free(headHash);
         return 0;
     }
 
@@ -2136,6 +2190,7 @@ f_internal bool resolveFromPackfiles
         if(!objof)
         {
             GF_ERROR("failed to read objects from MIDX.");
+            return false;
         }
 
         for(size i = 0; i < pdArrSize(repo->packFiles); ++i)
