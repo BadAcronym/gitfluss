@@ -149,29 +149,6 @@ typedef struct gfPackInfo
 }
 gfPackInfo;
 
-// URGENT: change this to use a gfRepository pointer, so we don't have to carry over
-// oidSize :p
-typedef struct gfRecurseInfo
-{
-    u08                *packFile;
-    StringView         hash;
-    pdArr(gfPackInfo*) cache;
-    u64                *index;
-    u08                oidSize;
-    u64                fileSize;
-    gfPackInfo         *outInfo;
-    bool               firstCall;
-}
-gfRecurseInfo;
-
-typedef struct gfObjectOffset
-{
-    StringView hash;
-    u64        offset;
-    u32        packFileID;
-}
-gfObjectOffset;
-
 typedef struct gfCommitGraphLayer
 {
     u64 fileOffset;
@@ -188,6 +165,47 @@ typedef struct gfCommitGraphLayer
     u08 baseGraphCount;
 }
 gfCommitGraphLayer;
+
+typedef struct gfRepository
+{
+    StringView                path;
+    u08                       oidSize;
+    StringView                fileList;
+    u32                       fileCount;
+    u32                       repoCount;
+    u08                       flags;
+    BinBuffer                 midxFile;
+    BinBuffer                 commitGraphFile;
+    pdArr(StringView)         idxFileNames;
+    pdArr(BinBuffer)          packFiles;
+    pdArr(gfCommitGraphLayer) commitGraphLayers;
+    u64                       midxOIDF;
+    u64                       midxOIDL;
+    u64                       midxOOFF;
+    u64                       midxLOFF;
+}
+gfRepository;
+
+typedef struct gfRecurseInfo
+{
+    gfRepository       *repo;
+    u08                *packFile;
+    StringView         hash;
+    pdArr(gfPackInfo*) cache;
+    u64                *index;
+    u64                fileSize;
+    gfPackInfo         *outInfo;
+    bool               firstCall;
+}
+gfRecurseInfo;
+
+typedef struct gfObjectOffset
+{
+    StringView hash;
+    u64        offset;
+    u32        packFileID;
+}
+gfObjectOffset;
 
 typedef struct gfCommitInfo
 {
@@ -217,33 +235,13 @@ gfRepoThreadData;
 
 typedef struct gfPackedThreadData
 {
+    gfRepository         *repo;
     u32                  id;
     StringView           idxPath;
     pdArr(gfCommitInfo*) table;
     pdArr(gfThreadLock)  tableLocks;
-    u08                  oidSize;
 }
 gfPackedThreadData;
-
-typedef struct gfRepository
-{
-    StringView                path;
-    u08                       oidSize;
-    StringView                fileList;
-    u32                       fileCount;
-    u32                       repoCount;
-    u08                       flags;
-    BinBuffer                 midxFile;
-    BinBuffer                 commitGraphFile;
-    pdArr(StringView)         idxFileNames;
-    pdArr(BinBuffer)          packFiles;
-    pdArr(gfCommitGraphLayer) commitGraphLayers;
-    u64                       midxOIDF;
-    u64                       midxOIDL;
-    u64                       midxOOFF;
-    u64                       midxLOFF;
-}
-gfRepository;
 
 extern u08 gfTwoCharsToByte
 (
