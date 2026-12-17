@@ -326,6 +326,8 @@ f_internal bool resolveObjOnDisk
     DeflateInfo defInfo = dsReadZlibPtr(zlibBuf.data, zlibBuf.size, data,
                                         GF_BUFSIZE * 4, false);
 
+    free(zlibBuf.data);
+
     if(data[0] == 'c')
     {
         info->outInfo->type = GF_OBJ_COMMIT;
@@ -769,9 +771,6 @@ f_internal void readMIDXFile
 
     GF_ASSERT(midxCount == 0, "expected 0.");
 
-    pdArr(StringView) idxFiles = 0;
-    pdArrReserve(idxFiles, 2);
-
     u32 numPackfiles = 0;
     for(u08 i = 0; i < 4; ++i)
     {
@@ -812,11 +811,10 @@ f_internal void readMIDXFile
                     break;
                 }
 
-                pdArrPush(idxFiles, filename);
+                pdArrPush(repo->idxFileNames, filename);
                 GF_TRACE("found idx: '"PRI_SV"'", ARG_SV(filename));
                 offset += filename.size + 1;
             }
-            repo->idxFileNames = idxFiles;
 
             pdArrReserve(repo->packFiles, numPackfiles);
 
@@ -827,7 +825,7 @@ f_internal void readMIDXFile
             directory.data = dirBuf;
             directory.size = repo->path.size;
 
-            for(size j = 0; j < pdArrSize(idxFiles); ++j)
+            for(size j = 0; j < pdArrSize(repo->idxFileNames); ++j)
             {
                 char packBuf[GF_MAX_PATH];
                 StringView tmp = pdSVConcat(repo->path, gitObjectFolder, packBuf);
@@ -841,7 +839,7 @@ f_internal void readMIDXFile
 
                 tmp.size += 6;
 
-                tmp = pdSVConcat(tmp, idxFiles[j], packBuf);
+                tmp = pdSVConcat(tmp, repo->idxFileNames[j], packBuf);
 
                 packBuf[tmp.size - 3] = 'p';
                 packBuf[tmp.size - 2] = 'a';
@@ -1488,6 +1486,7 @@ f_internal void threadReadPackfile
     pdArrFree(objof);
 
     free(idxFileBuf.data);
+    free(packFile.data);
 }
 
 f_internal bool findObjectInMIDX
@@ -1769,6 +1768,7 @@ f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
         GF_ERROR("couldn't allocate commit-graph walk state.");
         free(visited);
         free(stack);
+        free(headHash);
         return 0;
     }
 
@@ -1917,11 +1917,11 @@ f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
     }
 
     pdArrSortStructs(objof, packFileID);
-    // this would undo the other sorting
-    // pdArrSortStructs(objof, offset);
 
+    free(headHash);
     free(visited);
     free(stack);
+    pdArrFree(hashes);
     return objof;
 }
 
@@ -2195,6 +2195,8 @@ f_internal void readCommitGraph
     {
         GF_ERROR("commit-graph-chain contains no graph files.");
     }
+
+    free(chainFile.data);
 }
 
 f_internal bool resolveFromPackfiles
@@ -2270,6 +2272,14 @@ f_internal bool resolveFromPackfiles
 
                 pdArrFree(cache[i]);
             }
+
+            size arrSize = pdArrSize(objof);
+            for(size i = 0; i < arrSize; ++i)
+            {
+                pdSVFree(&objof[i].hash);
+            }
+
+            pdArrFree(objof);
 
             return true;
         }

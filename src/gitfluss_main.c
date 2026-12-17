@@ -529,11 +529,33 @@ f_internal void threadProcessRepository
         {
             free(repo.packFiles[i].data);
         }
+
+        pdArrFree(repo.packFiles);
+    }
+
+    if(repo.idxFileNames)
+    {
+        for(size i = 0; i < pdArrSize(repo.idxFileNames); ++i)
+        {
+            pdSVFree(&repo.idxFileNames[i]);
+        }
+
+        pdArrFree(repo.idxFileNames);
     }
 
     if(repo.commitGraphLayers)
     {
         pdArrFree(repo.commitGraphLayers);
+    }
+
+    if(repo.commitGraphFile.data)
+    {
+        free(repo.commitGraphFile.data);
+    }
+
+    if(repo.midxFile.data)
+    {
+        free(repo.midxFile.data);
     }
 }
 
