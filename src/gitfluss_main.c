@@ -522,6 +522,19 @@ f_internal void threadProcessRepository
     gfFreeCommit(&commit);
     pdSVFree(&repo.path);
     pdSVFree(&repo.fileList);
+
+    if(repo.packFiles)
+    {
+        for(size i = 0; i < pdArrSize(repo.packFiles); ++i)
+        {
+            free(repo.packFiles[i].data);
+        }
+    }
+
+    if(repo.commitGraphLayers)
+    {
+        pdArrFree(repo.commitGraphLayers);
+    }
 }
 
 f_internal void gatherData
