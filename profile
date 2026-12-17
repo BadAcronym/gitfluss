@@ -12,8 +12,8 @@ valgrind              \
 --collect-bus=yes     \
 --cache-sim=yes       \
 --branch-sim=yes      \
---simulate-wb=yes     \
---simulate-hwpref=yes \
+--simulate-wb=no      \
+--simulate-hwpref=no  \
 --cacheuse=yes        \
 --time-stamp=yes      \
 ./bin/debug/gitfluss
