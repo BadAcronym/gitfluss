@@ -49,7 +49,6 @@ f_internal void gfValueToHex
     const u08 byteCount,
     char      *dst
 ){
-
     for(u08 i = 0; i < byteCount; ++i)
     {
         dst[2 * i]     = hexValues[src[i] >> 4];
@@ -390,8 +389,8 @@ f_internal gfObjectOffset *readIDXV1
     u08 oidSize,
     u64 packFileSize
 ){
-    u32            fanout[256] = {0};
-    gfObjectOffset *objof      = 0;
+    u32 fanout[256] = {0};
+    pdArr(gfObjectOffset) objof = 0;
 
     //
     GF_WARN("TODO: .idx V1 files unhandled.");
@@ -432,7 +431,6 @@ f_internal gfObjectOffset *readIDXV2
     u64 packFileSize
 ){
     pdArr(gfObjectOffset) objof = 0;
-    pdArrReserve(objof, 1024);
 
     u32 version = 0;
     for(u08 j = 0; j < 4; ++j)
