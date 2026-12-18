@@ -2,7 +2,7 @@
 #define GF_HEADER
 
 #include "pd_util.h"
-#include "pd_queue.h"
+#include "pd_stack.h"
 #include "pd_dyn_arr.h"
 #include "pd_string_view.h"
 
@@ -190,11 +190,10 @@ gfRepository;
 typedef struct gfRecurseInfo
 {
     gfRepository       *repo;
-    u08                *packFile;
-    StringView         hash;
+    u32                packFileID;
+    BinBuffer          hash;
     pdArr(gfPackInfo*) cache;
     u64                *index;
-    u64                fileSize;
     gfPackInfo         *outInfo;
     bool               firstCall;
 }
@@ -333,8 +332,8 @@ extern bool gfRevwalkNext
 (
     gfRepository       *repo,
     gfCommitInfo       *commit,
-    pdQueue(BinBuffer) pending,
-    pdArr(StringView*) visited
+    pdStack(BinBuffer) pending,
+    pdArr(BinBuffer*)  visited
 );
 
 extern bool gfReadObjectByHash

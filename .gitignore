@@ -10,4 +10,5 @@ compile_flags*
 *.raddbg
 *.log
 callgrind.*
+vgcore.*
 .conf

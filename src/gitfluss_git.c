@@ -5,8 +5,6 @@
 
 #include "pd_path.h"
 #include "pd_util.h"
-#include "pd_queue.h"
-#include "pd_dyn_arr.h"
 
 #include <inttypes.h>
 #include <memory.h>
@@ -238,6 +236,73 @@ f_internal bool readCommitFromPtr
     return true;
 }
 
+f_internal void readCommitFromFile
+(
+    StringView   path,
+    BinBuffer    hash,
+    gfCommitInfo *commit
+){
+    GF_TRACE("opening to read commit from path: '"PRI_SV"'", ARG_SV(path));
+
+    char pathBuf[path.size + 1];
+    pdSVCstr(path, pathBuf);
+
+    BinBuffer commitFile = pdReadBinFile(pathBuf);
+    if(!commitFile.data)
+    {
+        GF_WARN("failed to open commit file: '%s'", pathBuf);
+        return;
+    }
+
+    GF_TRACE("reading commit from loose object.");
+
+    u08         *dstBuf = malloc(GF_BUFSIZE * 4);
+    DeflateInfo dfInfo  = dsReadZlibPtr(commitFile.data, commitFile.size,
+                                        dstBuf, GF_BUFSIZE * 4, false);
+    if(!dfInfo.success)
+    {
+        return;
+    }
+
+    readCommitFromPtr(dstBuf, commit, hash, GF_BUFSIZE * 4);
+    free(dstBuf);
+    free(commitFile.data);
+}
+
+bool readCommitFromDisk
+(
+    gfRepository *repo,
+    BinBuffer    hash,
+    gfCommitInfo *commit
+){
+    char textualBuf[repo->oidSize * 2];
+    gfValueToHexString(hash.data, repo->oidSize, textualBuf);
+
+    StringView hashStart;
+    hashStart.data = textualBuf;
+    hashStart.size = 2;
+
+    StringView hashRest;
+    hashRest.data = textualBuf + 2;
+    hashRest.size = repo->oidSize * 2 - 2;
+
+    char pathBuf[GF_MAX_PATH];
+    StringView commitPath = pdSVConcat(repo->path, gitObjectFolder, pathBuf);
+    commitPath = pdSVConcat(commitPath, hashStart, pathBuf);
+    commitPath = pdSVConcat(commitPath, sep, pathBuf);
+    commitPath = pdSVConcat(commitPath, hashRest, pathBuf);
+
+    u08 result = pdVerifyPath(commitPath);
+    if(result != PD_TYPE_FILE)
+    {
+        return false;
+    }
+
+    GF_TRACE("opening to read file: '"PRI_SV"'", ARG_SV(commitPath));
+    readCommitFromFile(commitPath, hash, commit);
+    return true;
+}
+
 f_internal bool readObjectHeader
 (
     u08        *packFile,
@@ -277,48 +342,21 @@ f_internal bool readObjectHeader
     return true;
 }
 
-f_internal void readCommitFromFile
-(
-    StringView   path,
-    BinBuffer    hash,
-    gfCommitInfo *commit
-){
-    GF_TRACE("opening to read commit from path: '"PRI_SV"'", ARG_SV(path));
-
-    char pathBuf[path.size + 1];
-    pdSVCstr(path, pathBuf);
-
-    BinBuffer commitFile = pdReadBinFile(pathBuf);
-    if(!commitFile.data)
-    {
-        GF_WARN("failed to open commit file: '%s'", pathBuf);
-        return;
-    }
-
-    GF_TRACE("reading commit from loose object.");
-
-    u08         *dstBuf = malloc(GF_BUFSIZE * 4);
-    DeflateInfo dfInfo  = dsReadZlibPtr(commitFile.data, commitFile.size,
-                                        dstBuf, GF_BUFSIZE * 4, false);
-    if(!dfInfo.success)
-    {
-        return;
-    }
-
-    readCommitFromPtr(dstBuf, commit, hash, GF_BUFSIZE * 4);
-    free(dstBuf);
-    free(commitFile.data);
-}
-
 f_internal bool resolveObjOnDisk
 (
     gfRecurseInfo *info
 ){
-    StringView hashStart = info->hash;
+    char hashBuf[info->repo->oidSize * 2];
+
+    gfValueToHexString(info->hash.data, (u08)info->hash.size, hashBuf);
+
+    StringView hashStart;
+    hashStart.data = hashBuf;
     hashStart.size = 2;
 
-    StringView hashRest = info->hash;
-    pdSVTrim(&hashRest, 2, SV_LEFT);
+    StringView hashRest;
+    hashRest.data = hashBuf + 2;
+    hashRest.size = info->repo->oidSize * 2 - 2;
 
     char pathBuf[GF_MAX_PATH];
 
@@ -385,143 +423,143 @@ f_internal bool resolveObjOnDisk
     return true;
 }
 
-f_internal inline bool readIDXFanout
-(
-    u08 *idxFile,
-    u64 *index,
-    u32 *fanouts
-){
-    for(u16 i = 0; i < 256; ++i)
-    {
-        for(u08 j = 0; j < 4; ++j)
-        {
-            fanouts[i] |= (u32)(idxFile[(*index)++] << (8 * (3 - j)));
-        }
-    }
+// f_internal inline bool readIDXFanout
+// (
+//     u08 *idxFile,
+//     u64 *index,
+//     u32 *fanouts
+// ){
+//     for(u16 i = 0; i < 256; ++i)
+//     {
+//         for(u08 j = 0; j < 4; ++j)
+//         {
+//             fanouts[i] |= (u32)(idxFile[(*index)++] << (8 * (3 - j)));
+//         }
+//     }
+//
+//     return true;
+// }
 
-    return true;
-}
+// f_internal gfObjectOffset *readIDXV1
+// (
+//     u08 *idxFile,
+//     u64 *index,
+//     u08 oidSize,
+//     u64 packFileSize
+// ){
+//     u32 fanout[256] = {0};
+//     pdArr(gfObjectOffset) objof = 0;
+//
+//     //
+//     GF_WARN("TODO: .idx V1 files unhandled.");
+//     // -Wunused
+//     printf("-Wunused: hash size: %u\n", oidSize * 2);
+//     return 0;
+//     //
+//
+//     if(!readIDXFanout(idxFile, index, fanout))
+//     {
+//         GF_ERROR("could not read fanouts of v1 IDX file.");
+//         return 0;
+//     }
+//
+//     for(u32 i = 0; i < fanout[255]; ++i)
+//     {
+//         u32 offset = 0;
+//         for(u08 j = 0; j < 4; ++j)
+//         {
+//             offset |= (u32)(idxFile[(*index)++] << (8 * (3 - j)));
+//         }
+//
+//         if(offset >= packFileSize)
+//         {
+//             GF_ERROR("pack offset is out of bounds.");
+//             return 0;
+//         }
+//     }
+//
+//     return objof;
+// }
 
-f_internal gfObjectOffset *readIDXV1
-(
-    u08 *idxFile,
-    u64 *index,
-    u08 oidSize,
-    u64 packFileSize
-){
-    u32 fanout[256] = {0};
-    pdArr(gfObjectOffset) objof = 0;
-
-    //
-    GF_WARN("TODO: .idx V1 files unhandled.");
-    // -Wunused
-    printf("-Wunused: hash size: %u\n", oidSize * 2);
-    return 0;
-    //
-
-    if(!readIDXFanout(idxFile, index, fanout))
-    {
-        GF_ERROR("could not read fanouts of v1 IDX file.");
-        return 0;
-    }
-
-    for(u32 i = 0; i < fanout[255]; ++i)
-    {
-        u32 offset = 0;
-        for(u08 j = 0; j < 4; ++j)
-        {
-            offset |= (u32)(idxFile[(*index)++] << (8 * (3 - j)));
-        }
-
-        if(offset >= packFileSize)
-        {
-            GF_ERROR("pack offset is out of bounds.");
-            return 0;
-        }
-    }
-
-    return objof;
-}
-
-f_internal gfObjectOffset *readIDXV2
-(
-    u08 *idxFile,
-    u64 *index,
-    u08 oidSize,
-    u64 packFileSize
-){
-    pdArr(gfObjectOffset) objof = 0;
-
-    u32 version = 0;
-    for(u08 j = 0; j < 4; ++j)
-    {
-        version |= (u32)idxFile[(*index)++] << (3 - j) * 8;
-    }
-
-    if(version != 2)
-    {
-        GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
-        return objof;
-    }
-
-    u32 fanout[256] = {0};
-    if(!readIDXFanout(idxFile, index, fanout))
-    {
-        GF_ERROR("could not read fanouts of v2 IDX file.");
-        return objof;
-    }
-
-    pdArrReserve(objof, fanout[255]);
-
-    for(u32 i = 0; i < fanout[255]; ++i)
-    {
-        char nameBuf[oidSize * 2];
-        gfValueToHexString(&idxFile[*index], oidSize, nameBuf);
-        *index += oidSize;
-
-        StringView name;
-        name.data = nameBuf;
-        name.size = oidSize * 2;
-
-        gfObjectOffset oo;
-        oo.hash = pdSVCpy(name);
-        pdArrPush(objof, oo);
-        // GF_TRACE("pushed object with hash '"PRI_SV"' to object-offset table.",
-        //          ARG_SV(oo.hash));
-    }
-
-    *index += fanout[255] * 4;
-
-    for(u32 i = 0; i < fanout[255]; ++i)
-    {
-        u32 offset = 0;
-        for(u08 j = 0; j < 4; ++j)
-        {
-            offset |= (u32)idxFile[(*index)++] << (3 - j) * 8;
-        }
-
-        if(offset & 0x80000000)
-        {
-            offset &= 0x7FFFFFFF;
-            // TODO: do something with these
-            GF_WARN("object offset via index into large offset table unhandled: %"
-                    PRIu32, offset);
-            continue;
-        }
-
-        if(offset >= packFileSize)
-        {
-            GF_ERROR("invalid pack offset %"PRIu32" for filesize %"PRIu64,
-                     offset, packFileSize);
-            pdArrFree(objof);
-            return objof;
-        }
-
-        objof[i].offset = offset;
-    }
-
-    return objof;
-}
+// f_internal gfObjectOffset *readIDXV2
+// (
+//     u08 *idxFile,
+//     u64 *index,
+//     u08 oidSize,
+//     u64 packFileSize
+// ){
+//     pdArr(gfObjectOffset) objof = 0;
+//
+//     u32 version = 0;
+//     for(u08 j = 0; j < 4; ++j)
+//     {
+//         version |= (u32)idxFile[(*index)++] << (3 - j) * 8;
+//     }
+//
+//     if(version != 2)
+//     {
+//         GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
+//         return objof;
+//     }
+//
+//     u32 fanout[256] = {0};
+//     if(!readIDXFanout(idxFile, index, fanout))
+//     {
+//         GF_ERROR("could not read fanouts of v2 IDX file.");
+//         return objof;
+//     }
+//
+//     pdArrReserve(objof, fanout[255]);
+//
+//     for(u32 i = 0; i < fanout[255]; ++i)
+//     {
+//         char nameBuf[oidSize * 2];
+//         gfValueToHexString(&idxFile[*index], oidSize, nameBuf);
+//         *index += oidSize;
+//
+//         StringView name;
+//         name.data = nameBuf;
+//         name.size = oidSize * 2;
+//
+//         gfObjectOffset oo;
+//         oo.hash = pdSVCpy(name);
+//         pdArrPush(objof, oo);
+//         // GF_TRACE("pushed object with hash '"PRI_SV"' to object-offset table.",
+//         //          ARG_SV(oo.hash));
+//     }
+//
+//     *index += fanout[255] * 4;
+//
+//     for(u32 i = 0; i < fanout[255]; ++i)
+//     {
+//         u32 offset = 0;
+//         for(u08 j = 0; j < 4; ++j)
+//         {
+//             offset |= (u32)idxFile[(*index)++] << (3 - j) * 8;
+//         }
+//
+//         if(offset & 0x80000000)
+//         {
+//             offset &= 0x7FFFFFFF;
+//             // TODO: do something with these
+//             GF_WARN("object offset via index into large offset table unhandled: %"
+//                     PRIu32, offset);
+//             continue;
+//         }
+//
+//         if(offset >= packFileSize)
+//         {
+//             GF_ERROR("invalid pack offset %"PRIu32" for filesize %"PRIu64,
+//                      offset, packFileSize);
+//             pdArrFree(objof);
+//             return objof;
+//         }
+//
+//         objof[i].offset = offset;
+//     }
+//
+//     return objof;
+// }
 
 f_internal u64 readDeltaSize
 (
@@ -757,7 +795,6 @@ f_internal bool readAndApplyDelta
 f_internal void readMIDXFile
 (
     gfRepository *repo,
-    BinBuffer    hash,
     BinBuffer    midxFile
 ){
     u64 index = 0;
@@ -774,14 +811,14 @@ f_internal void readMIDXFile
     // u08 version = midxFile.data[index++];
     u08 objID   = midxFile.data[index++];
 
-    if(objID == 1 && hash.size != 20)
+    if(objID == 1 && repo->oidSize != 20)
     {
-        GF_ERROR("objID mismatch (SHA-1) with hash length (%"PRIu64")", hash.size);
+        GF_ERROR("objID mismatch (SHA-1) with hash length (%"PRIu8")", repo->oidSize);
         return;
     }
-    else if(objID == 2 && hash.size != 32)
+    else if(objID == 2 && repo->oidSize != 32)
     {
-        GF_ERROR("objID mismatch (SHA-256) with hash length (%"PRIu64")", hash.size);
+        GF_ERROR("objID mismatch (SHA-256) with hash length (%"PRIu8")", repo->oidSize);
         return;
     }
 
@@ -911,8 +948,7 @@ f_internal void readMIDXDir
 
 f_internal void readMIDX
 (
-    gfRepository *repo,
-    BinBuffer    head
+    gfRepository *repo
 ){
     if(repo && repo->midxFile.data)
     {
@@ -936,165 +972,278 @@ f_internal void readMIDX
             return;
         }
 
-        readMIDXFile(repo, head, midxFile);
+        readMIDXFile(repo, midxFile);
     }
     else if(pdVerifyPath(midxD) == PD_TYPE_DIRECTORY)
     {
         readMIDXDir();
     }
+
+    GF_TRACE("read MIDX.");
 }
 
-f_internal bool findObjectOffset
+// f_internal bool findObjectOffset
+// (
+//     gfRepository *repo,
+//     StringView   hash,
+//     u64          *offset,
+//     BinBuffer    *packFile
+// ){
+//     char packBuf[GF_MAX_PATH];
+//
+//     StringView pack;
+//     pack.data = "/.git/objects/pack/";
+//     pack.size = 19;
+//
+//     pack = pdSVConcat(repo->path, pack, packBuf);
+//
+//     char       listBuf[GF_MAX_PATH * 2];
+//     StringView list      = pdListFiles(pack, listBuf);
+//     u64        fileCount = pdSVCountByDelim(list, ';');
+//
+//     StringView fileBuf[fileCount];
+//     for(u64 i = 0; i < fileCount; ++i)
+//     {
+//         fileBuf[i].data = 0;
+//         fileBuf[i].size = 0;
+//     }
+//
+//     pdSVSeparateByDelim(list, fileBuf, ';', fileCount);
+//
+//     for(u64 f = 0; f < fileCount; ++f)
+//     {
+//         if(pdSVFind(idxIdent, fileBuf[f]))
+//         {
+//             u64 finalOff = 0;
+//
+//             char tmpBuf[GF_MAX_PATH];
+//             StringView idxPath = pdSVConcat(pack, fileBuf[f], tmpBuf);
+//
+//             BinBuffer idxFileBuf = pdReadBinFile(tmpBuf);
+//             if(!idxFileBuf.data)
+//             {
+//                 GF_ERROR("failed to open idxFile from findObjectOffset.");
+//                 return false;
+//             }
+//
+//             bool v2 = true;
+//             for(u08 i = 0; i < 4; ++i)
+//             {
+//                 if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
+//                 {
+//                     v2 = false;
+//                 }
+//             }
+//
+//             u64 index      = 4;
+//             u32 foundIndex = U32MAX;
+//
+//             if(v2)
+//             {
+//                 u32 version = 0;
+//                 for(u08 i = 0; i < 4; ++i)
+//                 {
+//                     version |= (u32)idxFileBuf.data[index++] << ((3 - i) * 8);
+//                 }
+//
+//                 if(version != 2)
+//                 {
+//                     GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
+//                     return false;
+//                 }
+//
+//                 u32 fanout[256] = {0};
+//                 if(!readIDXFanout(idxFileBuf.data, &index, fanout))
+//                 {
+//                     GF_ERROR("could not read fanouts of v2 IDX file.");
+//                     return false;
+//                 }
+//
+//                 for(u32 i = 0; i < fanout[255]; ++i)
+//                 {
+//                     char nameBuf[hash.size];
+//                     gfValueToHexString(&idxFileBuf.data[index], (u08)(hash.size / 2),
+//                                  nameBuf);
+//                     index += (u08)hash.size / 2;
+//
+//                     StringView name = {0};
+//                     name.data = nameBuf;
+//                     name.size = hash.size;
+//
+//                     if(pdSVSame(hash, name))
+//                     {
+//                         GF_TRACE("FOUND OBJECT '"PRI_SV"' IN FILE '"PRI_SV
+//                                  "' AT INDEX %"PRIu32,
+//                                  ARG_SV(hash), ARG_SV(idxPath), i);
+//                         foundIndex = i;
+//                         break;
+//                     }
+//                 }
+//
+//                 if(foundIndex == U32MAX)
+//                 {
+//                     free(idxFileBuf.data);
+//                     continue;
+//                 }
+//
+//                 u64 offsetTablePos = 8 + 256 * 4 + fanout[255] * hash.size / 2 +
+//                                      fanout[255] * 4;
+//                 u64 entryPos = offsetTablePos + (u64)foundIndex * 4;
+//
+//                 index = entryPos;
+//
+//                 for(u08 j = 0; j < 4; ++j)
+//                 {
+//                     finalOff |= (u32)(idxFileBuf.data[index++] << (8 * (3 - j)));
+//                 }
+//
+//                 if(finalOff & 0x80000000)
+//                 {
+//                     finalOff &= 0x7FFFFFFF;
+//                     // TODO: do something with these
+//                     GF_WARN("object offset via index into large offset table unhandled:"
+//                             " %" PRIu64, finalOff);
+//                     return false;
+//                 }
+//
+//                 char packFileBuf[idxPath.size + 2];
+//                 packFileBuf[idxPath.size + 1] = '\0';
+//
+//                 pdSVTrim(&idxPath, 3, SV_RIGHT);
+//                 pdSVConcat(idxPath, pdCstrSV("pack"), packFileBuf);
+//
+//                 *offset   = finalOff;
+//                 *packFile = pdReadBinFile(packFileBuf);
+//                 if(!packFile)
+//                 {
+//                     GF_ERROR("failed to read packFile in findObjectOffset.");
+//                     return false;
+//                 }
+//                 return true;
+//             }
+//             else
+//             {
+//                 //
+//                 GF_ERROR("IDX v1 from findObjectOffset unhandled.");
+//                 //
+//             }
+//
+//             free(idxFileBuf.data);
+//         }
+//     }
+//
+//     return false;
+// }
+
+bool findObjectInMIDX
 (
     gfRepository *repo,
-    StringView   hash,
-    u64          *offset,
-    BinBuffer    *packFile
+    BinBuffer    hash,
+    u32          *packFileID,
+    u64          *offset
 ){
-    char packBuf[GF_MAX_PATH];
-
-    StringView pack;
-    pack.data = "/.git/objects/pack/";
-    pack.size = 19;
-
-    pack = pdSVConcat(repo->path, pack, packBuf);
-
-    char       listBuf[GF_MAX_PATH * 2];
-    StringView list      = pdListFiles(pack, listBuf);
-    u64        fileCount = pdSVCountByDelim(list, ';');
-
-    StringView fileBuf[fileCount];
-    for(u64 i = 0; i < fileCount; ++i)
+    if(!repo)
     {
-        fileBuf[i].data = 0;
-        fileBuf[i].size = 0;
+        GF_ERROR("null repo.");
+        return false;
     }
 
-    pdSVSeparateByDelim(list, fileBuf, ';', fileCount);
-
-    for(u64 f = 0; f < fileCount; ++f)
+    if(!repo->midxFile.data)
     {
-        if(pdSVFind(idxIdent, fileBuf[f]))
+        return false;
+    }
+
+    u08 *oidfData = repo->midxFile.data + repo->midxOIDF;
+    u08 *oidlData = repo->midxFile.data + repo->midxOIDL;
+    u08 *ooffData = repo->midxFile.data + repo->midxOOFF;
+
+    u08 *numericalHash = hash.data;
+
+    u32 bucket = numericalHash[0];
+
+    u32 lo = 0;
+    u32 hi = 0;
+
+    if(bucket)
+    {
+        u08 *start = oidfData + (bucket - 1) * 4;
+        for(u08 i = 0; i < 4; ++i)
         {
-            u64 finalOff = 0;
-
-            char tmpBuf[GF_MAX_PATH];
-            StringView idxPath = pdSVConcat(pack, fileBuf[f], tmpBuf);
-
-            BinBuffer idxFileBuf = pdReadBinFile(tmpBuf);
-            if(!idxFileBuf.data)
-            {
-                GF_ERROR("failed to open idxFile from findObjectOffset.");
-                return false;
-            }
-
-            bool v2 = true;
-            for(u08 i = 0; i < 4; ++i)
-            {
-                if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
-                {
-                    v2 = false;
-                }
-            }
-
-            u64 index      = 4;
-            u32 foundIndex = U32MAX;
-
-            if(v2)
-            {
-                u32 version = 0;
-                for(u08 i = 0; i < 4; ++i)
-                {
-                    version |= (u32)idxFileBuf.data[index++] << ((3 - i) * 8);
-                }
-
-                if(version != 2)
-                {
-                    GF_ERROR("unknown IDX v2 version number: %"PRIu32, version);
-                    return false;
-                }
-
-                u32 fanout[256] = {0};
-                if(!readIDXFanout(idxFileBuf.data, &index, fanout))
-                {
-                    GF_ERROR("could not read fanouts of v2 IDX file.");
-                    return false;
-                }
-
-                for(u32 i = 0; i < fanout[255]; ++i)
-                {
-                    char nameBuf[hash.size];
-                    gfValueToHexString(&idxFileBuf.data[index], (u08)(hash.size / 2),
-                                 nameBuf);
-                    index += (u08)hash.size / 2;
-
-                    StringView name = {0};
-                    name.data = nameBuf;
-                    name.size = hash.size;
-
-                    if(pdSVSame(hash, name))
-                    {
-                        GF_TRACE("FOUND OBJECT '"PRI_SV"' IN FILE '"PRI_SV
-                                 "' AT INDEX %"PRIu32,
-                                 ARG_SV(hash), ARG_SV(idxPath), i);
-                        foundIndex = i;
-                        break;
-                    }
-                }
-
-                if(foundIndex == U32MAX)
-                {
-                    free(idxFileBuf.data);
-                    continue;
-                }
-
-                u64 offsetTablePos = 8 + 256 * 4 + fanout[255] * hash.size / 2 +
-                                     fanout[255] * 4;
-                u64 entryPos = offsetTablePos + (u64)foundIndex * 4;
-
-                index = entryPos;
-
-                for(u08 j = 0; j < 4; ++j)
-                {
-                    finalOff |= (u32)(idxFileBuf.data[index++] << (8 * (3 - j)));
-                }
-
-                if(finalOff & 0x80000000)
-                {
-                    finalOff &= 0x7FFFFFFF;
-                    // TODO: do something with these
-                    GF_WARN("object offset via index into large offset table unhandled:"
-                            " %" PRIu64, finalOff);
-                    return false;
-                }
-
-                char packFileBuf[idxPath.size + 2];
-                packFileBuf[idxPath.size + 1] = '\0';
-
-                pdSVTrim(&idxPath, 3, SV_RIGHT);
-                pdSVConcat(idxPath, pdCstrSV("pack"), packFileBuf);
-
-                *offset   = finalOff;
-                *packFile = pdReadBinFile(packFileBuf);
-                if(!packFile)
-                {
-                    GF_ERROR("failed to read packFile in findObjectOffset.");
-                    return false;
-                }
-                return true;
-            }
-            else
-            {
-                //
-                GF_ERROR("IDX v1 from findObjectOffset unhandled.");
-                //
-            }
-
-            free(idxFileBuf.data);
+            lo |= (u32)start[i] << (8 * (3 - i));
         }
     }
 
-    return false;
+    u08 *start = oidfData + bucket * 4;
+    for(u08 i = 0; i < 4; ++i)
+    {
+        hi |= (u32)start[i] << (8 * (3 - i));
+    }
+
+    u32 left  = lo;
+    u32 right = hi;
+
+    while(left < right)
+    {
+        u32 mid = left + (right - left) / 2;
+        u08 *maybe = oidlData + (u64)mid * repo->oidSize;
+
+        if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
+        {
+            left = mid + 1;
+        }
+        else
+        {
+            right = mid;
+        }
+    }
+
+    if(left >= hi ||
+       memcmp(oidlData + (u64)left * repo->oidSize, numericalHash, repo->oidSize)
+    ){
+        return false;
+    }
+
+    u08 *entry = ooffData + (u64)left * 8;
+
+    u32 objPackID = 0;
+    u32 objOffset = 0;
+
+    for(u08 i = 0; i < 4; ++i)
+    {
+        objPackID |= (u32)entry[i] << (8 * (3 - i));
+        objOffset |= (u32)entry[4 + i] << (8 * (3 - i));
+    }
+
+    u64 finalOffset = objOffset;
+
+    if(objOffset & 0x80000000)
+    {
+        if(!repo->midxLOFF)
+        {
+            GF_ERROR("MIDX entry uses a large offset but has no LOFF chunk.");
+            return false;
+        }
+
+        u32 loffIndex = objOffset & 0x7fffffff;
+        u64 loffOffset = repo->midxLOFF + (u64)loffIndex * 8;
+
+        if(loffOffset + 8 > repo->midxFile.size)
+        {
+            GF_ERROR("MIDX LOFF entry is out of bounds.");
+            return false;
+        }
+
+        finalOffset = 0;
+        for(u08 i = 0; i < 8; ++i)
+        {
+            finalOffset |= (u64)repo->midxFile.data[loffOffset + i] << (8 * (7 - i));
+        }
+    }
+
+    *packFileID = objPackID;
+    *offset     = finalOffset;
+
+    return true;
 }
 
 f_internal bool resolveObjRecurse
@@ -1103,10 +1252,10 @@ f_internal bool resolveObjRecurse
 ){
     u64                entryStart = *info->index;
     pdArr(gfPackInfo*) cache      = info->cache;
-    u08                *packFile  = info->packFile;
+    u08                *packFile  = info->repo->packFiles[info->packFileID].data;
     u64                *index     = info->index;
     u08                oidSize    = info->repo->oidSize;
-    u64                fileSize   = info->fileSize;
+    u64                fileSize   = info->repo->packFiles[info->packFileID].size;
     gfPackInfo         *outInfo   = info->outInfo;
 
     outInfo->offset = entryStart;
@@ -1137,37 +1286,33 @@ f_internal bool resolveObjRecurse
     if(*index == U64MAX)
     {
         GF_TRACE("resolving by name and not by offset.");
-        if(resolveObjOnDisk(info))
-        {
-            return true;
-        }
 
-        u64       offset;
-        BinBuffer readPack;
+        u32 packFileID = 0;
+        u64 offset     = 0;
 
-        if(!findObjectOffset(info->repo, info->hash, &offset, &readPack))
-        {
-            GF_ERROR("failed in findObjectOffset.");
-            return false;
-        }
+        // FIXME: implement this
+        // if(findObjectInMIDX(info->repo, info->hash, &packFileID, &offset))
+        // {
+        //     u08        *savedPackFile = info->repo->packFiles[info->packFileID].data;
+        //     u64        savedFileSize  = info->repo->packFiles[info->packFileID].size;
+        //     u64        *savedIndex    = info->index;
+        //     BinBuffer  savedHash      = info->hash;
+        //
+        //     return false;
+        //
+        //     info->packFile = readPack.data;
+        //     info->fileSize = readPack.size;
+        //     info->index    = &offset;
+        //
+        //     bool success = resolveObjRecurse(info);
+        //
+        //     info->packFile = savedPackFile;
+        //     info->fileSize = savedFileSize;
+        //     info->index    = savedIndex;
+        //     info->hash     = savedHash;
+        // }
 
-        u08        *savedPackFile = info->packFile;
-        u64         savedFileSize = info->fileSize;
-        u64        *savedIndex    = info->index;
-        StringView  savedHash     = info->hash;
-
-        info->packFile = readPack.data;
-        info->fileSize = readPack.size;
-        info->index    = &offset;
-
-        bool success = resolveObjRecurse(info);
-
-        info->packFile = savedPackFile;
-        info->fileSize = savedFileSize;
-        info->index    = savedIndex;
-        info->hash     = savedHash;
-
-        return success;
+        return resolveObjOnDisk(info);
     }
 
     GF_TRACE("resolving by offset...");
@@ -1223,11 +1368,7 @@ f_internal bool resolveObjRecurse
         outInfo->data   = buf;
         outInfo->offset = entryStart;
         GF_TRACE("CACHING OBJECT (COMMIT) FOR OFFSET: %"PRIu64, outInfo->offset);
-
-        if(cache)
-        {
-            pdArrPush(cache[lastTwo], *outInfo);
-        }
+        pdArrPush(cache[lastTwo], *outInfo);
         return true;
     }
     else if(outInfo->type == GF_OBJ_OFS_DELTA)
@@ -1285,29 +1426,20 @@ f_internal bool resolveObjRecurse
 
         outInfo->offset = entryStart;
         GF_TRACE("CACHING OBJECT (OFS_DELTA) FOR OFFSET: %"PRIu64, outInfo->offset);
-
-        if(cache)
-        {
-            pdArrPush(cache[lastTwo], *outInfo);
-        }
+        pdArrPush(cache[lastTwo], *outInfo);
         return true;
     }
     else if(outInfo->type == GF_OBJ_REF_DELTA)
     {
         GF_TRACE("identified ref delta object.");
 
-        char nameBuf[oidSize * 2];
-        gfValueToHexString(&packFile[*index], oidSize, nameBuf);
-        *index += oidSize;
-
-        StringView name;
-        name.data = nameBuf;
-        name.size = oidSize * 2;
+        BinBuffer name;
+        name.data = &packFile[*index];
+        name.size = oidSize;
 
         u64 deltaSize = outInfo->size;
 
-        GF_TRACE("read REF_DELTA object '"PRI_SV"' of size: %"PRIu64,
-                 ARG_SV(name), outInfo->size);
+        GF_TRACE("read REF_DELTA object of size: %"PRIu64, outInfo->size);
 
         u64 noIndex = U64MAX;
         info->firstCall = false;
@@ -1334,11 +1466,7 @@ f_internal bool resolveObjRecurse
 
         outInfo->offset = entryStart;
         GF_TRACE("CACHING OBJECT (REF_DELTA) FOR OFFSET: U64MAX");
-
-        if(cache)
-        {
-            pdArrPush(cache[U64MAX & 0xFF], *outInfo);
-        }
+        pdArrPush(cache[U64MAX & 0xFF], *outInfo);
         return true;
     }
 
@@ -1346,859 +1474,755 @@ f_internal bool resolveObjRecurse
 }
 
 // NOTE: I shouldn't need this anymore? I might.
-f_internal bool readCommitsFromOffsets
-(
-    gfRepository          *repo,
-    BinBuffer             packFile,
-    pdArr(gfObjectOffset) objof,
-    size                  arraySize,
-    pdArr(gfPackInfo*)    cache
-){
-    gfRecurseInfo info = {0};
-    info.packFile = packFile.data;
-    info.fileSize = packFile.size;
-    info.cache    = cache;
-    info.repo     = repo;
-
-    GF_ASSERT(arraySize < U32MAX, "arraySize >= U32MAX!");
-    GF_TRACE("reading %"PRIu64" objects from offsets into packfile.", arraySize);
-
-    for(u64 i = 0; i < arraySize; ++i)
-    {
-        gfPackInfo outInfo = {0};
-        u64        index   = objof[i].offset;
-
-        info.hash      = objof[i].hash;
-        info.index     = &index;
-        info.outInfo   = &outInfo;
-        info.firstCall = true;
-
-        GF_TRACE("resolving '"PRI_SV"' at offset %"PRIu64" from "
-                 "readCommitsFromOffsets...", ARG_SV(objof[i].hash), objof[i].offset);
-
-        if(!resolveObjRecurse(&info))
-        {
-            GF_ERROR("could not resolve '"PRI_SV"' recursively.",
-                     ARG_SV(objof[i].hash));
-            free(packFile.data);
-            return false;
-        }
-
-        if(outInfo.type != GF_OBJ_COMMIT)
-        {
-            GF_TRACE("'"PRI_SV"' is not a commit, but of type: %"PRIu8". skipping...",
-                     ARG_SV(objof[i].hash), outInfo.type);
-            continue;
-        }
-
-        GF_TRACE("resolved '"PRI_SV"' from readCommitsFromOffsets.",
-                 ARG_SV(objof[i].hash));
-
-        gfCommitInfo commit = {0};
-        StringView   hash   = pdSVCpy(objof[i].hash);
-
-        gfFreeCommit(&commit);
-        // readCommitFromPtr(outInfo.data, &commit, hash, outInfo.size);
-    }
-
-    return true;
-}
-
-f_internal void threadReadPackfile
-(
-    void *args
-){
-    gfPackedThreadData *data = (gfPackedThreadData*)args;
-
-    gfRepository *repo   = data->repo;
-    StringView   idxPath = data->idxPath;
-    u08          oidSize = data->repo->oidSize;
-
-    BinBuffer idxFileBuf = pdReadBinFile(idxPath.data);
-    if(!idxFileBuf.data)
-    {
-        GF_ERROR("could not open .idx file: '"PRI_SV"'", ARG_SV(idxPath));
-        return;
-    }
-
-    bool v2 = true;
-    for(u08 i = 0; i < 4; ++i)
-    {
-        if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
-        {
-            v2 = false;
-            break;
-        }
-    }
-
-    u64 index = 4;
-
-    char packBuf[GF_MAX_PATH];
-    idxPath.size -= 4;
-    pdSVConcat(idxPath, pdCstrSV(".pack"), packBuf);
-    idxPath.size += 4;
-
-    pdArr(gfObjectOffset) objof = 0;
-    pdArrReserve(objof, 128);
-
-    BinBuffer packFile = pdReadBinFile(packBuf);
-    if(!packFile.data)
-    {
-        GF_ERROR("failed to open pack file: '%s'", packBuf);
-        return;
-    }
-
-    if(v2)
-    {
-        GF_TRACE("reading .idx v2 file: '"PRI_SV"'", ARG_SV(idxPath));
-        objof = readIDXV2(idxFileBuf.data, &index, oidSize, packFile.size);
-    }
-    else
-    {
-        GF_TRACE("reading .idx v1 file: '"PRI_SV"'", ARG_SV(idxPath));
-        index = 0;
-        objof = readIDXV1(idxFileBuf.data, &index, oidSize, packFile.size);
-    }
-
-    pdArr(gfPackInfo) cache[256] = {0};
-    readCommitsFromOffsets(repo, packFile, objof, pdArrSize(objof), cache);
-
-    for(u16 i = 0; i < 256; ++i)
-    {
-        if(!cache[i])
-        {
-            continue;
-        }
-
-        u64 arrSize = pdArrSize(cache[i]);
-        for(u64 j = 0; j < arrSize; ++j)
-        {
-            if(cache[i][j].data)
-            {
-                free(cache[i][j].data);
-            }
-        }
-
-        pdArrFree(cache[i]);
-    }
-
-    u64 arraySize = pdArrSize(objof);
-    for(u64 i = 0; i < arraySize; ++i)
-    {
-        pdSVFree(&objof[i].hash);
-    }
-    pdArrFree(objof);
-
-    free(idxFileBuf.data);
-    free(packFile.data);
-}
-
-f_internal bool findObjectInMIDX
-(
-    gfRepository *repo,
-    u08          *numericalHash,
-    u32          *packFileID,
-    u64          *offset
-){
-    if(!repo || !repo->midxFile.data)
-    {
-        GF_ERROR("null repo or midxFile.");
-        return false;
-    }
-
-    u08 *oidfData = repo->midxFile.data + repo->midxOIDF;
-    u08 *oidlData = repo->midxFile.data + repo->midxOIDL;
-    u08 *ooffData = repo->midxFile.data + repo->midxOOFF;
-
-    u32 bucket = numericalHash[0];
-
-    u32 lo = 0;
-    u32 hi = 0;
-
-    if(bucket)
-    {
-        u08 *start = oidfData + (bucket - 1) * 4;
-        for(u08 i = 0; i < 4; ++i)
-        {
-            lo |= (u32)start[i] << (8 * (3 - i));
-        }
-    }
-
-    u08 *start = oidfData + bucket * 4;
-    for(u08 i = 0; i < 4; ++i)
-    {
-        hi |= (u32)start[i] << (8 * (3 - i));
-    }
-
-    u32 left  = lo;
-    u32 right = hi;
-
-    while(left < right)
-    {
-        u32 mid = left + (right - left) / 2;
-        u08 *maybe = oidlData + (u64)mid * repo->oidSize;
-
-        if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
-        {
-            left = mid + 1;
-        }
-        else
-        {
-            right = mid;
-        }
-    }
-
-    if(left >= hi ||
-       memcmp(oidlData + (u64)left * repo->oidSize,
-              numericalHash, repo->oidSize))
-    {
-        return false;
-    }
-
-    u08 *entry = ooffData + (u64)left * 8;
-
-    u32 objPackID = 0;
-    u32 objOffset = 0;
-
-    for(u08 i = 0; i < 4; ++i)
-    {
-        objPackID |= (u32)entry[i] << (8 * (3 - i));
-        objOffset |= (u32)entry[4 + i] << (8 * (3 - i));
-    }
-
-    u64 finalOffset = objOffset;
-
-    if(objOffset & 0x80000000)
-    {
-        if(!repo->midxLOFF)
-        {
-            GF_ERROR("MIDX entry uses a large offset but has no LOFF chunk.");
-            return false;
-        }
-
-        u32 loffIndex = objOffset & 0x7fffffff;
-        u64 loffOffset = repo->midxLOFF + (u64)loffIndex * 8;
-
-        if(loffOffset + 8 > repo->midxFile.size)
-        {
-            GF_ERROR("MIDX LOFF entry is out of bounds.");
-            return false;
-        }
-
-        finalOffset = 0;
-        for(u08 i = 0; i < 8; ++i)
-        {
-            finalOffset |= (u64)repo->midxFile.data[loffOffset + i] << (8 * (7 - i));
-        }
-    }
-
-    *packFileID = objPackID;
-    *offset     = finalOffset;
-    return true;
-}
-
-f_internal bool findObjectInCommitGraph
-(
-    gfRepository *repo,
-    u08          *numericalHash,
-    u32          *position
-){
-    if(!repo || !repo->commitGraphFile.data || !numericalHash || !position)
-    {
-        GF_ERROR("NULL repo, commitGraphFile, hash, or position.");
-        return false;
-    }
-
-    if(repo->oidSize != 20 && repo->oidSize != 32)
-    {
-        GF_ERROR("unsupported object ID size.");
-        return false;
-    }
-
-    if(!repo->commitGraphLayers || !pdArrSize(repo->commitGraphLayers))
-    {
-        GF_ERROR("commit-graph layers are empty.");
-        return false;
-    }
-
-    u64 arrSize = pdArrSize(repo->commitGraphLayers);
-    for(size layerIndex = 0; layerIndex < arrSize; ++layerIndex)
-    {
-        gfCommitGraphLayer *layer = &repo->commitGraphLayers[layerIndex];
-
-        if(layer->OIDFOffset > repo->commitGraphFile.size ||
-           repo->commitGraphFile.size - layer->OIDFOffset < 256u * 4u
-        ){
-            GF_ERROR("OIDF chunk out of bounds.");
-            return false;
-        }
-        else if(layer->OIDLOffset > repo->commitGraphFile.size ||
-                layer->commitCount > (repo->commitGraphFile.size - layer->OIDLOffset) /
-                repo->oidSize
-        ){
-            GF_ERROR("OIDL chunk out of bounds.");
-            return false;
-        }
-
-        u08 *graphOIDF = repo->commitGraphFile.data + layer->OIDFOffset;
-        u08 *graphOIDL = repo->commitGraphFile.data + layer->OIDLOffset;
-
-        u32 bucket = numericalHash[0];
-        u32 lo     = 0;
-        u32 hi     = 0;
-
-        if(bucket)
-        {
-            u08 *start = graphOIDF + (bucket - 1) * 4;
-            for(u08 i = 0; i < 4; ++i)
-            {
-                lo |= (u32)start[i] << (8 * (3 - i));
-            }
-        }
-
-        u08 *start = graphOIDF + bucket * 4;
-        for(u08 i = 0; i < 4; ++i)
-        {
-            hi |= (u32)start[i] << (8 * (3 - i));
-        }
-
-        if(lo > hi || hi > layer->commitCount)
-        {
-            GF_ERROR("invalid commit-graph fanout values.");
-            return false;
-        }
-
-        u32 left  = lo;
-        u32 right = hi;
-
-        while(left < right)
-        {
-            u32 mid    = left + (right - left) / 2;
-            u08 *maybe = graphOIDL + (u64)mid * repo->oidSize;
-
-            if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
-            {
-                left = mid + 1;
-            }
-            else
-            {
-                right = mid;
-            }
-        }
-
-        if(left < hi && !memcmp(graphOIDL + (u64)left * repo->oidSize,
-                                numericalHash, repo->oidSize)
-        ){
-            u64 globalPosition = layer->baseCommitCount + left;
-
-            if(globalPosition > 0xFFFFFFFF)
-            {
-                GF_ERROR("commit position is out of range.");
-                return false;
-            }
-
-            *position = (u32)globalPosition;
-            return true;
-        }
-    }
-
-    return false;
-}
-
-f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
-(
-    gfRepository          *repo,
-    StringView            head,
-    pdArr(gfObjectOffset) objof
-){
-    GF_ASSERT(repo->midxFile.data && repo->midxFile.size,
-              "repo->midxFile is NULL.");
-    GF_ASSERT(repo->commitGraphFile.data && repo->commitGraphFile.size,
-              "repo->commitGraphFile is NULL.");
-    GF_ASSERT(pdArrSize(repo->commitGraphLayers),
-              "repo->commitGraphLayers is empty.");
-    GF_ASSERT(head.data && head.size, "HEAD is NULL.");
-
-    if((repo->oidSize != 20 && repo->oidSize != 32) ||
-       head.size != repo->oidSize * 2
-    ){
-        GF_ERROR("HEAD hash length does not match repository object ID size.");
-        return 0;
-    }
-
-    u08 *headHash = malloc(repo->oidSize);
-    if(!headHash)
-    {
-        GF_ERROR("couldn't allocate HEAD hash.");
-        return 0;
-    }
-
-    for(u08 i = 0; i < repo->oidSize; ++i)
-    {
-        headHash[i] = gfTwoCharsToByte(head.data[i * 2], head.data[i * 2 + 1]);
-    }
-
-    u64 totalCommitCount = 0;
-    for(size i = 0; i < pdArrSize(repo->commitGraphLayers); ++i)
-    {
-        totalCommitCount += repo->commitGraphLayers[i].commitCount;
-    }
-
-    if(!totalCommitCount || totalCommitCount > 0xffffffffu)
-    {
-        GF_ERROR("invalid commit count in commit-graph.");
-        free(headHash);
-        return 0;
-    }
-
-    u32 headPosition = 0;
-
-    if(!findObjectInCommitGraph(repo, headHash, &headPosition))
-    {
-        GF_TRACE("couldn't find HEAD in the commit graph.");
-        free(headHash);
-        return 0;
-    }
-
-    GF_TRACE("found HEAD in commit graph at position: %"PRIu32, headPosition);
-
-    u08 *visited = calloc(totalCommitCount, sizeof(u08));
-    u32 *stack   = malloc((size)totalCommitCount * sizeof(u32));
-    if(!visited || !stack)
-    {
-        GF_ERROR("couldn't allocate commit-graph walk state.");
-        free(visited);
-        free(stack);
-        free(headHash);
-        return 0;
-    }
-
-    pdArr(u08*) hashes = 0;
-
-    size stackSize = 0;
-    visited[headPosition] = 1;
-    stack[stackSize++] = headPosition;
-
-    while(stackSize)
-    {
-        u32 position = stack[--stackSize];
-        gfCommitGraphLayer *layer = 0;
-
-        for(size i = 0; i < pdArrSize(repo->commitGraphLayers); ++i)
-        {
-            gfCommitGraphLayer *maybeLayer = &repo->commitGraphLayers[i];
-
-            if(position >= maybeLayer->baseCommitCount &&
-               position < maybeLayer->baseCommitCount + maybeLayer->commitCount
-            ){
-                layer = maybeLayer;
-                break;
-            }
-        }
-
-        if(!layer)
-        {
-            GF_ERROR("commit position is not in a commit-graph layer.");
-            return false;
-        }
-
-        u32 localPosition = (u32)(position - layer->baseCommitCount);
-
-        u08 *graphOIDL = repo->commitGraphFile.data + layer->OIDLOffset;
-        u08 *graphCDAT = repo->commitGraphFile.data + layer->CDATOffset;
-
-        u08 *oid = graphOIDL + (u64)localPosition * repo->oidSize;
-        pdArrPush(hashes, oid);
-
-        u08 *commitData = graphCDAT + (u64)localPosition * (repo->oidSize + 16) +
-                          repo->oidSize;
-
-        u32 parent1 = 0;
-        u32 parent2 = 0;
-
-        for(u08 i = 0; i < 4; ++i)
-        {
-            parent1 |= (u32)commitData[i] << (8 * (3 - i));
-            parent2 |= (u32)commitData[4 + i] << (8 * (3 - i));
-        }
-
-        if(parent1 != 0x70000000 && parent1 < totalCommitCount && !visited[parent1])
-        {
-            visited[parent1] = 1;
-            stack[stackSize++] = parent1;
-        }
-
-        if(parent2 != 0x70000000)
-        {
-            if(parent2 & 0x80000000)
-            {
-                if(!layer->EDGEOffset)
-                {
-                    GF_ERROR("commit has EDGE parents but no EDGE chunk.");
-                    return false;
-                }
-
-                u32 edgeIndex = parent2 & 0x7fffffff;
-
-                for(;;)
-                {
-                    u64 edgeOffset = layer->EDGEOffset + (u64)edgeIndex * 4;
-
-                    if(edgeOffset + 4 > repo->commitGraphFile.size)
-                    {
-                        GF_ERROR("commit-graph EDGE entry is out of bounds.");
-                        return false;
-                    }
-
-                    u32 edge = 0;
-                    u08 *edgeData =
-                        repo->commitGraphFile.data + edgeOffset;
-
-                    for(u08 i = 0; i < 4; ++i)
-                    {
-                        edge |= (u32)edgeData[i] << (8 * (3 - i));
-                    }
-
-                    u32 parent = edge & 0x7fffffff;
-                    bool lastParent = (edge & 0x80000000) != 0;
-
-                    if(parent < totalCommitCount && !visited[parent])
-                    {
-                        visited[parent] = 1;
-                        stack[stackSize++] = parent;
-                    }
-
-                    if(lastParent)
-                    {
-                        break;
-                    }
-
-                    if(edgeIndex == 0x7fffffff)
-                    {
-                        GF_ERROR("commit-graph EDGE index overflow.");
-                        return false;
-                    }
-
-                    ++edgeIndex;
-                }
-            }
-            else if(parent2 < totalCommitCount && !visited[parent2])
-            {
-                visited[parent2] = 1;
-                stack[stackSize++] = parent2;
-            }
-        }
-    }
-
-    for(size h = 0; h < pdArrSize(hashes); ++h)
-    {
-        u08 *numericalHash = hashes[h];
-        u64 offset         = 0;
-        u32 packFileID     = 0;
-
-        if(!findObjectInMIDX(repo, numericalHash, &packFileID, &offset))
-        {
-            GF_ERROR("couldn't find hash in MIDX.");
-            continue;
-        }
-
-        char hashBuf[repo->oidSize * 2];
-        gfValueToHexString(numericalHash, repo->oidSize, hashBuf);
-
-        StringView hash;
-        hash.data = hashBuf;
-        hash.size = repo->oidSize * 2;
-
-        gfObjectOffset pair;
-        pair.packFileID = packFileID;
-        pair.offset     = offset;
-        pair.hash       = pdSVCpy(hash);
-
-        pdArrPush(objof, pair);
-    }
-
-    pdArrSortStructs(objof, packFileID);
-
-    free(headHash);
-    free(visited);
-    free(stack);
-    pdArrFree(hashes);
-    return objof;
-}
-
-f_internal void readCommitGraphFile
-(
-    gfRepository *repo,
-    StringView   head,
-    BinBuffer    graphFile
-){
-    u64 index = 0;
-    for(; index < 4; ++index)
-    {
-        if(graphFile.data[index] != magicCGPH[index])
-        {
-            GF_ERROR("commit-graph header mismatch.");
-            return;
-        }
-    }
-
-    u08 version    = graphFile.data[index++];
-    u08 objID      = graphFile.data[index++];
-    u08 numChunks  = graphFile.data[index++];
-    u08 baseGraphs = graphFile.data[index++];
-
-    if(version != 1)
-    {
-        GF_ERROR("unsupported commit-graph version (%"PRIu8").", version);
-        return;
-    }
-
-    if(objID == 1 && head.size != 40)
-    {
-        GF_ERROR("objID mismatch (SHA-1) with hash length (%"PRIu64")", head.size);
-        return;
-    }
-    else if(objID == 2 && head.size != 64)
-    {
-        GF_ERROR("objID mismatch (SHA-256) with hash length (%"PRIu64")", head.size);
-        return;
-    }
-
-    u64 tableEnd = 8 + ((u64)numChunks + 1) * 12;
-    if(tableEnd > graphFile.size - repo->oidSize)
-    {
-        GF_ERROR("commit-graph chunk table is out of bounds.");
-        return;
-    }
-
-    gfCommitGraphLayer layer = {0};
-    layer.fileOffset     = repo->commitGraphFile.size;
-    layer.fileSize       = graphFile.size;
-    layer.baseGraphCount = baseGraphs;
-
-    index = 8;
-    for(u08 i = 0; i < numChunks + 1; ++i)
-    {
-        StringView chunkName;
-        chunkName.data = (const char *)(graphFile.data + index);
-        chunkName.size = 4;
-
-        index += 4;
-
-        u64 offset = 0;
-        for(u08 j = 0; j < 8; ++j)
-        {
-            offset |= (u64)graphFile.data[index++] << (8 * (7 - j));
-        }
-
-        if(offset > graphFile.size - repo->oidSize)
-        {
-            GF_ERROR("commit-graph chunk offset is out of bounds.");
-            return;
-        }
-
-        if(pdSVSame(chunkName, OIDF))
-        {
-            layer.OIDFOffset = layer.fileOffset + offset;
-        }
-        else if(pdSVSame(chunkName, OIDL))
-        {
-            layer.OIDLOffset = layer.fileOffset + offset;
-        }
-        else if(pdSVSame(chunkName, CDAT))
-        {
-            layer.CDATOffset = layer.fileOffset + offset;
-        }
-        else if(pdSVSame(chunkName, EDGE))
-        {
-            layer.EDGEOffset = layer.fileOffset + offset;
-        }
-        else if(pdSVSame(chunkName, BASE))
-        {
-            layer.BASEOffset = layer.fileOffset + offset;
-        }
-    }
-
-    u64 localOIDF = layer.OIDFOffset - layer.fileOffset;
-
-    for(u08 i = 0; i < 4; ++i)
-    {
-        layer.commitCount |= (u32)graphFile.data[localOIDF + 255 * 4 + i] <<
-                                  (8 * (3 - i));
-    }
-
-    if(repo->commitGraphLayers)
-    {
-        for(size i = 0; i < pdArrSize(repo->commitGraphLayers); ++i)
-        {
-            layer.baseCommitCount += repo->commitGraphLayers[i].commitCount;
-        }
-    }
-
-    u64 newSize  = repo->commitGraphFile.size + graphFile.size;
-    u08 *newData = realloc(repo->commitGraphFile.data, newSize);
-    if(!newData)
-    {
-        GF_ERROR("couldn't allocate combined commit-graph buffer.");
-        return;
-    }
-
-    repo->commitGraphFile.data = newData;
-    memcpy(repo->commitGraphFile.data + layer.fileOffset, graphFile.data,
-           graphFile.size);
-    repo->commitGraphFile.size = newSize;
-
-    pdArrPush(repo->commitGraphLayers, layer);
-
-    GF_TRACE("commit-graph layer has %"PRIu32" commits.", layer.commitCount);
-}
-
-f_internal void readCommitGraph
-(
-    gfRepository *repo,
-    StringView   head
-){
-    char pathBuf[GF_MAX_PATH];
-    StringView singleGraph = pdSVConcat(repo->path,
-                                        pdCstrSV("/.git/objects/info/commit-graph"),
-                                        pathBuf);
-
-    if(singleGraph.size >= GF_MAX_PATH)
-    {
-        GF_ERROR("commit-graph path is too long.");
-        return;
-    }
-    pathBuf[singleGraph.size] = '\0';
-
-    if(pdVerifyPath(singleGraph) == PD_TYPE_FILE)
-    {
-        GF_TRACE("found commit-graph file under '"PRI_SV"'", ARG_SV(singleGraph));
-
-        BinBuffer graphFile = pdReadBinFile(pathBuf);
-        if(!graphFile.data)
-        {
-            GF_ERROR("couldn't read commit-graph file.");
-            return;
-        }
-
-        readCommitGraphFile(repo, head, graphFile);
-
-        free(graphFile.data);
-        return;
-    }
-
-    char dirBuf[GF_MAX_PATH];
-    StringView graphDir = pdSVConcat(repo->path,
-                                     pdCstrSV("/.git/objects/info/commit-graphs/"),
-                                     dirBuf);
-
-    if(graphDir.size >= GF_MAX_PATH)
-    {
-        GF_ERROR("commit-graphs directory path is too long.");
-        return;
-    }
-    dirBuf[graphDir.size] = '\0';
-
-    if(pdVerifyPath(graphDir) != PD_TYPE_DIRECTORY)
-    {
-        GF_TRACE("no commit-graph found.");
-        return;
-    }
-
-    char chainBuf[GF_MAX_PATH];
-    StringView chainPath = pdSVConcat(graphDir, pdCstrSV("commit-graph-chain"),
-                                      chainBuf);
-
-    if(chainPath.size >= GF_MAX_PATH)
-    {
-        GF_ERROR("commit-graph chain path is too long.");
-        return;
-    }
-    chainBuf[chainPath.size] = '\0';
-
-    if(pdVerifyPath(chainPath) != PD_TYPE_FILE)
-    {
-        GF_ERROR("commit-graphs directory has no commit-graph-chain file.");
-        return;
-    }
-
-    BinBuffer chainFile = pdReadBinFile(chainBuf);
-    if(!chainFile.data)
-    {
-        GF_ERROR("couldn't read commit-graph-chain file.");
-        return;
-    }
-
-    char lineBuf[4096];
-
-    String line;
-    line.data = lineBuf;
-    line.size = GF_MAX_PATH;
-
-    StringView chainSV;
-    chainSV.data = (const char *)chainFile.data;
-    chainSV.size = chainFile.size;
-
-    size index = 0;
-    while(index < chainSV.size)
-    {
-        pdSVReadLine(chainSV, &index, &line, GF_MAX_PATH);
-        if(!line.size)
-        {
-            continue;
-        }
-
-        if(line.size != head.size)
-        {
-            GF_ERROR("commit-graph chain hash has unexpected length.");
-            free(chainFile.data);
-            return;
-        }
-
-        size graphPathSize = graphDir.size + 6 + line.size + 6;
-        if(graphPathSize >= GF_MAX_PATH)
-        {
-            GF_ERROR("commit-graph file path is too long.");
-            free(chainFile.data);
-            return;
-        }
-
-        memcpy(pathBuf, dirBuf, graphDir.size);
-        memcpy(pathBuf + graphDir.size, "graph-", 6);
-        memcpy(pathBuf + graphDir.size + 6, line.data, line.size);
-        memcpy(pathBuf + graphDir.size + 6 + line.size, ".graph", 6);
-        pathBuf[graphPathSize] = '\0';
-
-        StringView graphPath;
-        graphPath.data = pathBuf;
-        graphPath.size = graphPathSize;
-
-        if(pdVerifyPath(graphPath) != PD_TYPE_FILE)
-        {
-            GF_ERROR("commit-graph chain references a missing graph file.");
-            free(chainFile.data);
-            return;
-        }
-
-        BinBuffer graphFile = pdReadBinFile(pathBuf);
-        if(!graphFile.data)
-        {
-            GF_ERROR("couldn't read commit-graph layer.");
-            free(chainFile.data);
-            return;
-        }
-
-        readCommitGraphFile(repo, head, graphFile);
-        free(graphFile.data);
-    }
-
-    if(!pdArrSize(repo->commitGraphLayers))
-    {
-        GF_ERROR("commit-graph-chain contains no graph files.");
-    }
-
-    free(chainFile.data);
-}
+// f_internal bool readCommitsFromOffsets
+// (
+//     gfRepository          *repo,
+//     BinBuffer             packFile,
+//     pdArr(gfObjectOffset) objof,
+//     size                  arraySize,
+//     pdArr(gfPackInfo*)    cache
+// ){
+//     gfRecurseInfo info = {0};
+//     info.packFile = packFile.data;
+//     info.fileSize = packFile.size;
+//     info.cache    = cache;
+//     info.repo     = repo;
+//
+//     GF_ASSERT(arraySize < U32MAX, "arraySize >= U32MAX!");
+//     GF_TRACE("reading %"PRIu64" objects from offsets into packfile.", arraySize);
+//
+//     for(u64 i = 0; i < arraySize; ++i)
+//     {
+//         gfPackInfo outInfo = {0};
+//         u64        index   = objof[i].offset;
+//
+//         info.hash      = objof[i].hash;
+//         info.index     = &index;
+//         info.outInfo   = &outInfo;
+//         info.firstCall = true;
+//
+//         GF_TRACE("resolving '"PRI_SV"' at offset %"PRIu64" from "
+//                  "readCommitsFromOffsets...", ARG_SV(objof[i].hash), objof[i].offset);
+//
+//         if(!resolveObjRecurse(&info))
+//         {
+//             GF_ERROR("could not resolve '"PRI_SV"' recursively.",
+//                      ARG_SV(objof[i].hash));
+//             free(packFile.data);
+//             return false;
+//         }
+//
+//         if(outInfo.type != GF_OBJ_COMMIT)
+//         {
+//             GF_TRACE("'"PRI_SV"' is not a commit, but of type: %"PRIu8". skipping...",
+//                      ARG_SV(objof[i].hash), outInfo.type);
+//             continue;
+//         }
+//
+//         GF_TRACE("resolved '"PRI_SV"' from readCommitsFromOffsets.",
+//                  ARG_SV(objof[i].hash));
+//
+//         gfCommitInfo commit = {0};
+//         StringView   hash   = pdSVCpy(objof[i].hash);
+//
+//         gfFreeCommit(&commit);
+//         // readCommitFromPtr(outInfo.data, &commit, hash, outInfo.size);
+//     }
+//
+//     return true;
+// }
+
+// f_internal void threadReadPackfile
+// (
+//     void *args
+// ){
+//     gfPackedThreadData *data = (gfPackedThreadData*)args;
+//
+//     gfRepository *repo   = data->repo;
+//     StringView   idxPath = data->idxPath;
+//     u08          oidSize = data->repo->oidSize;
+//
+//     BinBuffer idxFileBuf = pdReadBinFile(idxPath.data);
+//     if(!idxFileBuf.data)
+//     {
+//         GF_ERROR("could not open .idx file: '"PRI_SV"'", ARG_SV(idxPath));
+//         return;
+//     }
+//
+//     bool v2 = true;
+//     for(u08 i = 0; i < 4; ++i)
+//     {
+//         if((char)idxFileBuf.data[i] != idxV2Magic.data[i])
+//         {
+//             v2 = false;
+//             break;
+//         }
+//     }
+//
+//     u64 index = 4;
+//
+//     char packBuf[GF_MAX_PATH];
+//     idxPath.size -= 4;
+//     pdSVConcat(idxPath, pdCstrSV(".pack"), packBuf);
+//     idxPath.size += 4;
+//
+//     pdArr(gfObjectOffset) objof = 0;
+//     pdArrReserve(objof, 128);
+//
+//     BinBuffer packFile = pdReadBinFile(packBuf);
+//     if(!packFile.data)
+//     {
+//         GF_ERROR("failed to open pack file: '%s'", packBuf);
+//         return;
+//     }
+//
+//     if(v2)
+//     {
+//         GF_TRACE("reading .idx v2 file: '"PRI_SV"'", ARG_SV(idxPath));
+//         objof = readIDXV2(idxFileBuf.data, &index, oidSize, packFile.size);
+//     }
+//     else
+//     {
+//         GF_TRACE("reading .idx v1 file: '"PRI_SV"'", ARG_SV(idxPath));
+//         index = 0;
+//         objof = readIDXV1(idxFileBuf.data, &index, oidSize, packFile.size);
+//     }
+//
+//     pdArr(gfPackInfo) cache[256] = {0};
+//     readCommitsFromOffsets(repo, packFile, objof, pdArrSize(objof), cache);
+//
+//     for(u16 i = 0; i < 256; ++i)
+//     {
+//         if(!cache[i])
+//         {
+//             continue;
+//         }
+//
+//         u64 arrSize = pdArrSize(cache[i]);
+//         for(u64 j = 0; j < arrSize; ++j)
+//         {
+//             if(cache[i][j].data)
+//             {
+//                 free(cache[i][j].data);
+//             }
+//         }
+//
+//         pdArrFree(cache[i]);
+//     }
+//
+//     u64 arraySize = pdArrSize(objof);
+//     for(u64 i = 0; i < arraySize; ++i)
+//     {
+//         pdSVFree(&objof[i].hash);
+//     }
+//     pdArrFree(objof);
+//
+//     free(idxFileBuf.data);
+//     free(packFile.data);
+// }
+
+// f_internal bool findObjectInCommitGraph
+// (
+//     gfRepository *repo,
+//     u08          *numericalHash,
+//     u32          *position
+// ){
+//     if(!repo || !repo->commitGraphFile.data || !numericalHash || !position)
+//     {
+//         GF_ERROR("NULL repo, commitGraphFile, hash, or position.");
+//         return false;
+//     }
+//
+//     if(repo->oidSize != 20 && repo->oidSize != 32)
+//     {
+//         GF_ERROR("unsupported object ID size.");
+//         return false;
+//     }
+//
+//     if(!repo->commitGraphLayers || !pdArrSize(repo->commitGraphLayers))
+//     {
+//         GF_ERROR("commit-graph layers are empty.");
+//         return false;
+//     }
+//
+//     u64 arrSize = pdArrSize(repo->commitGraphLayers);
+//     for(size layerIndex = 0; layerIndex < arrSize; ++layerIndex)
+//     {
+//         gfCommitGraphLayer *layer = &repo->commitGraphLayers[layerIndex];
+//
+//         if(layer->OIDFOffset > repo->commitGraphFile.size ||
+//            repo->commitGraphFile.size - layer->OIDFOffset < 256u * 4u
+//         ){
+//             GF_ERROR("OIDF chunk out of bounds.");
+//             return false;
+//         }
+//         else if(layer->OIDLOffset > repo->commitGraphFile.size ||
+//                 layer->commitCount > (repo->commitGraphFile.size - layer->OIDLOffset) /
+//                 repo->oidSize
+//         ){
+//             GF_ERROR("OIDL chunk out of bounds.");
+//             return false;
+//         }
+//
+//         u08 *graphOIDF = repo->commitGraphFile.data + layer->OIDFOffset;
+//         u08 *graphOIDL = repo->commitGraphFile.data + layer->OIDLOffset;
+//
+//         u32 bucket = numericalHash[0];
+//         u32 lo     = 0;
+//         u32 hi     = 0;
+//
+//         if(bucket)
+//         {
+//             u08 *start = graphOIDF + (bucket - 1) * 4;
+//             for(u08 i = 0; i < 4; ++i)
+//             {
+//                 lo |= (u32)start[i] << (8 * (3 - i));
+//             }
+//         }
+//
+//         u08 *start = graphOIDF + bucket * 4;
+//         for(u08 i = 0; i < 4; ++i)
+//         {
+//             hi |= (u32)start[i] << (8 * (3 - i));
+//         }
+//
+//         if(lo > hi || hi > layer->commitCount)
+//         {
+//             GF_ERROR("invalid commit-graph fanout values.");
+//             return false;
+//         }
+//
+//         u32 left  = lo;
+//         u32 right = hi;
+//
+//         while(left < right)
+//         {
+//             u32 mid    = left + (right - left) / 2;
+//             u08 *maybe = graphOIDL + (u64)mid * repo->oidSize;
+//
+//             if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
+//             {
+//                 left = mid + 1;
+//             }
+//             else
+//             {
+//                 right = mid;
+//             }
+//         }
+//
+//         if(left < hi && !memcmp(graphOIDL + (u64)left * repo->oidSize,
+//                                 numericalHash, repo->oidSize)
+//         ){
+//             u64 globalPosition = layer->baseCommitCount + left;
+//
+//             if(globalPosition > 0xFFFFFFFF)
+//             {
+//                 GF_ERROR("commit position is out of range.");
+//                 return false;
+//             }
+//
+//             *position = (u32)globalPosition;
+//             return true;
+//         }
+//     }
+//
+//     return false;
+// }
+
+// f_internal pdArr(gfObjectOffset) readObjectsFromMIDX
+// (
+//     gfRepository          *repo,
+//     StringView            head,
+//     pdArr(gfObjectOffset) objof
+// ){
+//     GF_ASSERT(repo->midxFile.data && repo->midxFile.size,
+//               "repo->midxFile is NULL.");
+//     GF_ASSERT(repo->commitGraphFile.data && repo->commitGraphFile.size,
+//               "repo->commitGraphFile is NULL.");
+//     GF_ASSERT(pdArrSize(repo->commitGraphLayers),
+//               "repo->commitGraphLayers is empty.");
+//     GF_ASSERT(head.data && head.size, "HEAD is NULL.");
+//
+//     if((repo->oidSize != 20 && repo->oidSize != 32) ||
+//        head.size != repo->oidSize * 2
+//     ){
+//         GF_ERROR("HEAD hash length does not match repository object ID size.");
+//         return 0;
+//     }
+//
+//     u08 *headHash = malloc(repo->oidSize);
+//     if(!headHash)
+//     {
+//         GF_ERROR("couldn't allocate HEAD hash.");
+//         return 0;
+//     }
+//
+//     for(u08 i = 0; i < repo->oidSize; ++i)
+//     {
+//         headHash[i] = gfTwoCharsToByte(head.data[i * 2], head.data[i * 2 + 1]);
+//     }
+//
+//     u64 totalCommitCount = 0;
+//     for(size i = 0; i < pdArrSize(repo->commitGraphLayers); ++i)
+//     {
+//         totalCommitCount += repo->commitGraphLayers[i].commitCount;
+//     }
+//
+//     if(!totalCommitCount || totalCommitCount > 0xffffffffu)
+//     {
+//         GF_ERROR("invalid commit count in commit-graph.");
+//         free(headHash);
+//         return 0;
+//     }
+//
+//     u32 headPosition = 0;
+//
+//     if(!findObjectInCommitGraph(repo, headHash, &headPosition))
+//     {
+//         GF_TRACE("couldn't find HEAD in the commit graph.");
+//         free(headHash);
+//         return 0;
+//     }
+//
+//     GF_TRACE("found HEAD in commit graph at position: %"PRIu32, headPosition);
+//
+//     u08 *visited = calloc(totalCommitCount, sizeof(u08));
+//     u32 *stack   = malloc((size)totalCommitCount * sizeof(u32));
+//     if(!visited || !stack)
+//     {
+//         GF_ERROR("couldn't allocate commit-graph walk state.");
+//         free(visited);
+//         free(stack);
+//         free(headHash);
+//         return 0;
+//     }
+//
+//     pdArr(u08*) hashes = 0;
+//
+//     size stackSize = 0;
+//     visited[headPosition] = 1;
+//     stack[stackSize++] = headPosition;
+//
+//     while(stackSize)
+//     {
+//         u32 position = stack[--stackSize];
+//         gfCommitGraphLayer *layer = 0;
+//
+//         for(size i = 0; i < pdArrSize(repo->commitGraphLayers); ++i)
+//         {
+//             gfCommitGraphLayer *maybeLayer = &repo->commitGraphLayers[i];
+//
+//             if(position >= maybeLayer->baseCommitCount &&
+//                position < maybeLayer->baseCommitCount + maybeLayer->commitCount
+//             ){
+//                 layer = maybeLayer;
+//                 break;
+//             }
+//         }
+//
+//         if(!layer)
+//         {
+//             GF_ERROR("commit position is not in a commit-graph layer.");
+//             return false;
+//         }
+//
+//         u32 localPosition = (u32)(position - layer->baseCommitCount);
+//
+//         u08 *graphOIDL = repo->commitGraphFile.data + layer->OIDLOffset;
+//         u08 *graphCDAT = repo->commitGraphFile.data + layer->CDATOffset;
+//
+//         u08 *oid = graphOIDL + (u64)localPosition * repo->oidSize;
+//         pdArrPush(hashes, oid);
+//
+//         u08 *commitData = graphCDAT + (u64)localPosition * (repo->oidSize + 16) +
+//                           repo->oidSize;
+//
+//         u32 parent1 = 0;
+//         u32 parent2 = 0;
+//
+//         for(u08 i = 0; i < 4; ++i)
+//         {
+//             parent1 |= (u32)commitData[i] << (8 * (3 - i));
+//             parent2 |= (u32)commitData[4 + i] << (8 * (3 - i));
+//         }
+//
+//         if(parent1 != 0x70000000 && parent1 < totalCommitCount && !visited[parent1])
+//         {
+//             visited[parent1] = 1;
+//             stack[stackSize++] = parent1;
+//         }
+//
+//         if(parent2 != 0x70000000)
+//         {
+//             if(parent2 & 0x80000000)
+//             {
+//                 if(!layer->EDGEOffset)
+//                 {
+//                     GF_ERROR("commit has EDGE parents but no EDGE chunk.");
+//                     return false;
+//                 }
+//
+//                 u32 edgeIndex = parent2 & 0x7fffffff;
+//
+//                 for(;;)
+//                 {
+//                     u64 edgeOffset = layer->EDGEOffset + (u64)edgeIndex * 4;
+//
+//                     if(edgeOffset + 4 > repo->commitGraphFile.size)
+//                     {
+//                         GF_ERROR("commit-graph EDGE entry is out of bounds.");
+//                         return false;
+//                     }
+//
+//                     u32 edge = 0;
+//                     u08 *edgeData =
+//                         repo->commitGraphFile.data + edgeOffset;
+//
+//                     for(u08 i = 0; i < 4; ++i)
+//                     {
+//                         edge |= (u32)edgeData[i] << (8 * (3 - i));
+//                     }
+//
+//                     u32 parent = edge & 0x7fffffff;
+//                     bool lastParent = (edge & 0x80000000) != 0;
+//
+//                     if(parent < totalCommitCount && !visited[parent])
+//                     {
+//                         visited[parent] = 1;
+//                         stack[stackSize++] = parent;
+//                     }
+//
+//                     if(lastParent)
+//                     {
+//                         break;
+//                     }
+//
+//                     if(edgeIndex == 0x7fffffff)
+//                     {
+//                         GF_ERROR("commit-graph EDGE index overflow.");
+//                         return false;
+//                     }
+//
+//                     ++edgeIndex;
+//                 }
+//             }
+//             else if(parent2 < totalCommitCount && !visited[parent2])
+//             {
+//                 visited[parent2] = 1;
+//                 stack[stackSize++] = parent2;
+//             }
+//         }
+//     }
+//
+//     for(size h = 0; h < pdArrSize(hashes); ++h)
+//     {
+//         u08 *numericalHash = hashes[h];
+//         u64 offset         = 0;
+//         u32 packFileID     = 0;
+//
+//         if(!findObjectInMIDX(repo, numericalHash, &packFileID, &offset))
+//         {
+//             GF_ERROR("couldn't find hash in MIDX.");
+//             continue;
+//         }
+//
+//         char hashBuf[repo->oidSize * 2];
+//         gfValueToHexString(numericalHash, repo->oidSize, hashBuf);
+//
+//         StringView hash;
+//         hash.data = hashBuf;
+//         hash.size = repo->oidSize * 2;
+//
+//         gfObjectOffset pair;
+//         pair.packFileID = packFileID;
+//         pair.offset     = offset;
+//         pair.hash       = pdSVCpy(hash);
+//
+//         pdArrPush(objof, pair);
+//     }
+//
+//     pdArrSortStructs(objof, packFileID);
+//
+//     free(headHash);
+//     free(visited);
+//     free(stack);
+//     pdArrFree(hashes);
+//     return objof;
+// }
+
+// f_internal void readCommitGraphFile
+// (
+//     gfRepository *repo,
+//     StringView   head,
+//     BinBuffer    graphFile
+// ){
+//     u64 index = 0;
+//     for(; index < 4; ++index)
+//     {
+//         if(graphFile.data[index] != magicCGPH[index])
+//         {
+//             GF_ERROR("commit-graph header mismatch.");
+//             return;
+//         }
+//     }
+//
+//     u08 version    = graphFile.data[index++];
+//     u08 objID      = graphFile.data[index++];
+//     u08 numChunks  = graphFile.data[index++];
+//     u08 baseGraphs = graphFile.data[index++];
+//
+//     if(version != 1)
+//     {
+//         GF_ERROR("unsupported commit-graph version (%"PRIu8").", version);
+//         return;
+//     }
+//
+//     if(objID == 1 && head.size != 40)
+//     {
+//         GF_ERROR("objID mismatch (SHA-1) with hash length (%"PRIu64")", head.size);
+//         return;
+//     }
+//     else if(objID == 2 && head.size != 64)
+//     {
+//         GF_ERROR("objID mismatch (SHA-256) with hash length (%"PRIu64")", head.size);
+//         return;
+//     }
+//
+//     u64 tableEnd = 8 + ((u64)numChunks + 1) * 12;
+//     if(tableEnd > graphFile.size - repo->oidSize)
+//     {
+//         GF_ERROR("commit-graph chunk table is out of bounds.");
+//         return;
+//     }
+//
+//     gfCommitGraphLayer layer = {0};
+//     layer.fileOffset     = repo->commitGraphFile.size;
+//     layer.fileSize       = graphFile.size;
+//     layer.baseGraphCount = baseGraphs;
+//
+//     index = 8;
+//     for(u08 i = 0; i < numChunks + 1; ++i)
+//     {
+//         StringView chunkName;
+//         chunkName.data = (const char *)(graphFile.data + index);
+//         chunkName.size = 4;
+//
+//         index += 4;
+//
+//         u64 offset = 0;
+//         for(u08 j = 0; j < 8; ++j)
+//         {
+//             offset |= (u64)graphFile.data[index++] << (8 * (7 - j));
+//         }
+//
+//         if(offset > graphFile.size - repo->oidSize)
+//         {
+//             GF_ERROR("commit-graph chunk offset is out of bounds.");
+//             return;
+//         }
+//
+//         if(pdSVSame(chunkName, OIDF))
+//         {
+//             layer.OIDFOffset = layer.fileOffset + offset;
+//         }
+//         else if(pdSVSame(chunkName, OIDL))
+//         {
+//             layer.OIDLOffset = layer.fileOffset + offset;
+//         }
+//         else if(pdSVSame(chunkName, CDAT))
+//         {
+//             layer.CDATOffset = layer.fileOffset + offset;
+//         }
+//         else if(pdSVSame(chunkName, EDGE))
+//         {
+//             layer.EDGEOffset = layer.fileOffset + offset;
+//         }
+//         else if(pdSVSame(chunkName, BASE))
+//         {
+//             layer.BASEOffset = layer.fileOffset + offset;
+//         }
+//     }
+//
+//     u64 localOIDF = layer.OIDFOffset - layer.fileOffset;
+//
+//     for(u08 i = 0; i < 4; ++i)
+//     {
+//         layer.commitCount |= (u32)graphFile.data[localOIDF + 255 * 4 + i] <<
+//                                   (8 * (3 - i));
+//     }
+//
+//     if(repo->commitGraphLayers)
+//     {
+//         for(size i = 0; i < pdArrSize(repo->commitGraphLayers); ++i)
+//         {
+//             layer.baseCommitCount += repo->commitGraphLayers[i].commitCount;
+//         }
+//     }
+//
+//     u64 newSize  = repo->commitGraphFile.size + graphFile.size;
+//     u08 *newData = realloc(repo->commitGraphFile.data, newSize);
+//     if(!newData)
+//     {
+//         GF_ERROR("couldn't allocate combined commit-graph buffer.");
+//         return;
+//     }
+//
+//     repo->commitGraphFile.data = newData;
+//     memcpy(repo->commitGraphFile.data + layer.fileOffset, graphFile.data,
+//            graphFile.size);
+//     repo->commitGraphFile.size = newSize;
+//
+//     pdArrPush(repo->commitGraphLayers, layer);
+//
+//     GF_TRACE("commit-graph layer has %"PRIu32" commits.", layer.commitCount);
+// }
+
+// f_internal void readCommitGraph
+// (
+//     gfRepository *repo,
+//     StringView   head
+// ){
+//     char pathBuf[GF_MAX_PATH];
+//     StringView singleGraph = pdSVConcat(repo->path,
+//                                         pdCstrSV("/.git/objects/info/commit-graph"),
+//                                         pathBuf);
+//
+//     if(singleGraph.size >= GF_MAX_PATH)
+//     {
+//         GF_ERROR("commit-graph path is too long.");
+//         return;
+//     }
+//     pathBuf[singleGraph.size] = '\0';
+//
+//     if(pdVerifyPath(singleGraph) == PD_TYPE_FILE)
+//     {
+//         GF_TRACE("found commit-graph file under '"PRI_SV"'", ARG_SV(singleGraph));
+//
+//         BinBuffer graphFile = pdReadBinFile(pathBuf);
+//         if(!graphFile.data)
+//         {
+//             GF_ERROR("couldn't read commit-graph file.");
+//             return;
+//         }
+//
+//         readCommitGraphFile(repo, head, graphFile);
+//
+//         free(graphFile.data);
+//         return;
+//     }
+//
+//     char dirBuf[GF_MAX_PATH];
+//     StringView graphDir = pdSVConcat(repo->path,
+//                                      pdCstrSV("/.git/objects/info/commit-graphs/"),
+//                                      dirBuf);
+//
+//     if(graphDir.size >= GF_MAX_PATH)
+//     {
+//         GF_ERROR("commit-graphs directory path is too long.");
+//         return;
+//     }
+//     dirBuf[graphDir.size] = '\0';
+//
+//     if(pdVerifyPath(graphDir) != PD_TYPE_DIRECTORY)
+//     {
+//         GF_TRACE("no commit-graph found.");
+//         return;
+//     }
+//
+//     char chainBuf[GF_MAX_PATH];
+//     StringView chainPath = pdSVConcat(graphDir, pdCstrSV("commit-graph-chain"),
+//                                       chainBuf);
+//
+//     if(chainPath.size >= GF_MAX_PATH)
+//     {
+//         GF_ERROR("commit-graph chain path is too long.");
+//         return;
+//     }
+//     chainBuf[chainPath.size] = '\0';
+//
+//     if(pdVerifyPath(chainPath) != PD_TYPE_FILE)
+//     {
+//         GF_ERROR("commit-graphs directory has no commit-graph-chain file.");
+//         return;
+//     }
+//
+//     BinBuffer chainFile = pdReadBinFile(chainBuf);
+//     if(!chainFile.data)
+//     {
+//         GF_ERROR("couldn't read commit-graph-chain file.");
+//         return;
+//     }
+//
+//     char lineBuf[4096];
+//
+//     String line;
+//     line.data = lineBuf;
+//     line.size = GF_MAX_PATH;
+//
+//     StringView chainSV;
+//     chainSV.data = (const char *)chainFile.data;
+//     chainSV.size = chainFile.size;
+//
+//     size index = 0;
+//     while(index < chainSV.size)
+//     {
+//         pdSVReadLine(chainSV, &index, &line, GF_MAX_PATH);
+//         if(!line.size)
+//         {
+//             continue;
+//         }
+//
+//         if(line.size != head.size)
+//         {
+//             GF_ERROR("commit-graph chain hash has unexpected length.");
+//             free(chainFile.data);
+//             return;
+//         }
+//
+//         size graphPathSize = graphDir.size + 6 + line.size + 6;
+//         if(graphPathSize >= GF_MAX_PATH)
+//         {
+//             GF_ERROR("commit-graph file path is too long.");
+//             free(chainFile.data);
+//             return;
+//         }
+//
+//         memcpy(pathBuf, dirBuf, graphDir.size);
+//         memcpy(pathBuf + graphDir.size, "graph-", 6);
+//         memcpy(pathBuf + graphDir.size + 6, line.data, line.size);
+//         memcpy(pathBuf + graphDir.size + 6 + line.size, ".graph", 6);
+//         pathBuf[graphPathSize] = '\0';
+//
+//         StringView graphPath;
+//         graphPath.data = pathBuf;
+//         graphPath.size = graphPathSize;
+//
+//         if(pdVerifyPath(graphPath) != PD_TYPE_FILE)
+//         {
+//             GF_ERROR("commit-graph chain references a missing graph file.");
+//             free(chainFile.data);
+//             return;
+//         }
+//
+//         BinBuffer graphFile = pdReadBinFile(pathBuf);
+//         if(!graphFile.data)
+//         {
+//             GF_ERROR("couldn't read commit-graph layer.");
+//             free(chainFile.data);
+//             return;
+//         }
+//
+//         readCommitGraphFile(repo, head, graphFile);
+//         free(graphFile.data);
+//     }
+//
+//     if(!pdArrSize(repo->commitGraphLayers))
+//     {
+//         GF_ERROR("commit-graph-chain contains no graph files.");
+//     }
+//
+//     free(chainFile.data);
+// }
 
 // NOTE: really shouldn't need this.
 // f_internal bool resolveFromPackfiles
@@ -2354,148 +2378,6 @@ f_internal void readCommitGraph
 //     return true;
 // }
 
-bool readObjectFromDisk
-(
-    gfRepository *repo,
-    BinBuffer    hash,
-    gfCommitInfo *commit
-){
-    char textualBuf[repo->oidSize * 2];
-    gfValueToHexString(hash.data, repo->oidSize, textualBuf);
-
-    StringView hashStart;
-    hashStart.data = textualBuf;
-    hashStart.size = 2;
-
-    StringView hashRest;
-    hashRest.data = textualBuf + 2;
-    hashRest.size = repo->oidSize * 2 - 2;
-
-    char pathBuf[GF_MAX_PATH];
-    StringView commitPath = pdSVConcat(repo->path, gitObjectFolder, pathBuf);
-    commitPath = pdSVConcat(commitPath, hashStart, pathBuf);
-    commitPath = pdSVConcat(commitPath, sep, pathBuf);
-    commitPath = pdSVConcat(commitPath, hashRest, pathBuf);
-
-    u08 result = pdVerifyPath(commitPath);
-    if(result != PD_TYPE_FILE)
-    {
-        return false;
-    }
-
-    GF_TRACE("opening to read file: '"PRI_SV"'", ARG_SV(commitPath));
-    readCommitFromFile(commitPath, hash, commit);
-    pdSVFree(&hashStart);
-    return true;
-}
-
-// TODO: MIDX -> packFileId, offset
-bool readObjectFromMIDX
-(
-    gfRepository *repo,
-    BinBuffer    hash,
-    gfCommitInfo *commit
-){
-    if(!repo || !repo->midxFile.data)
-    {
-        GF_ERROR("null repo or midxFile.");
-        return false;
-    }
-
-    u08 *oidfData = repo->midxFile.data + repo->midxOIDF;
-    u08 *oidlData = repo->midxFile.data + repo->midxOIDL;
-    u08 *ooffData = repo->midxFile.data + repo->midxOOFF;
-
-    u08 *numericalHash = hash.data;
-
-    u32 bucket = numericalHash[0];
-
-    u32 lo = 0;
-    u32 hi = 0;
-
-    if(bucket)
-    {
-        u08 *start = oidfData + (bucket - 1) * 4;
-        for(u08 i = 0; i < 4; ++i)
-        {
-            lo |= (u32)start[i] << (8 * (3 - i));
-        }
-    }
-
-    u08 *start = oidfData + bucket * 4;
-    for(u08 i = 0; i < 4; ++i)
-    {
-        hi |= (u32)start[i] << (8 * (3 - i));
-    }
-
-    u32 left  = lo;
-    u32 right = hi;
-
-    while(left < right)
-    {
-        u32 mid = left + (right - left) / 2;
-        u08 *maybe = oidlData + (u64)mid * repo->oidSize;
-
-        if(memcmp(maybe, numericalHash, repo->oidSize) < 0)
-        {
-            left = mid + 1;
-        }
-        else
-        {
-            right = mid;
-        }
-    }
-
-    if(left >= hi ||
-       memcmp(oidlData + (u64)left * repo->oidSize,
-              numericalHash, repo->oidSize))
-    {
-        return false;
-    }
-
-    u08 *entry = ooffData + (u64)left * 8;
-
-    u32 objPackID = 0;
-    u32 objOffset = 0;
-
-    for(u08 i = 0; i < 4; ++i)
-    {
-        objPackID |= (u32)entry[i] << (8 * (3 - i));
-        objOffset |= (u32)entry[4 + i] << (8 * (3 - i));
-    }
-
-    u64 finalOffset = objOffset;
-
-    if(objOffset & 0x80000000)
-    {
-        if(!repo->midxLOFF)
-        {
-            GF_ERROR("MIDX entry uses a large offset but has no LOFF chunk.");
-            return false;
-        }
-
-        u32 loffIndex = objOffset & 0x7fffffff;
-        u64 loffOffset = repo->midxLOFF + (u64)loffIndex * 8;
-
-        if(loffOffset + 8 > repo->midxFile.size)
-        {
-            GF_ERROR("MIDX LOFF entry is out of bounds.");
-            return false;
-        }
-
-        finalOffset = 0;
-        for(u08 i = 0; i < 8; ++i)
-        {
-            finalOffset |= (u64)repo->midxFile.data[loffOffset + i] << (8 * (7 - i));
-        }
-    }
-
-    // TODO: use these to actually read at packFile[offset]
-    // *packFileID = objPackID;
-    // *offset     = finalOffset;
-    return true;
-}
-
 bool gfReadObjectByHash
 (
     gfRepository *repo,
@@ -2514,12 +2396,35 @@ bool gfReadObjectByHash
 
     gfFreeCommit(commit);
 
-    if(readObjectFromMIDX(repo, hash, commit))
+    u32 packID = 0;
+    u64 offset = 0;
+
+    if(findObjectInMIDX(repo, hash, &packID, &offset))
     {
-        return true;
+        gfPackInfo        outInfo    = {0};
+        pdArr(gfPackInfo) cache[256] = {0};
+
+        gfRecurseInfo info = {0};
+        info.repo       = repo;
+        info.packFileID = packID;
+        info.hash       = hash;
+        info.cache      = cache;
+        info.index      = &offset;
+        info.outInfo    = &outInfo;
+        info.firstCall  = true;
+
+        if(!resolveObjRecurse(&info))
+        {
+            GF_ERROR("failed to resolve commit recursively.");
+            return false;
+        }
+
+        GF_ASSERT(outInfo.type == GF_OBJ_COMMIT, "resolved a non-commit object.");
+
+        return readCommitFromPtr(outInfo.data, commit, hash, outInfo.size);
     }
 
-    if(!readObjectFromDisk(repo, hash, commit))
+    if(!readCommitFromDisk(repo, hash, commit))
     {
         char textualBuf[repo->oidSize * 2];
 
@@ -2541,9 +2446,13 @@ bool gfRevwalkNext
 (
     gfRepository       *repo,
     gfCommitInfo       *commit,
-    pdQueue(BinBuffer) pending,
-    pdArr(StringView*) visited
+    pdStack(BinBuffer) pending,
+    pdArr(BinBuffer*)  visited
 ){
+    // TODO: revWalk up, move with one parent into commit, the others (if any) into
+    // pending.
+
+    return false;
 }
 
 // FIXME: allow handling .git FILE that points to a worktree's git directory.
@@ -2610,6 +2519,8 @@ void gfInitRepository
             }
         }
     }
+
+    readMIDX(repo);
 
     StringView readHead = pdSVReadFile(absoluteBuf);
     StringView toFree   = readHead;
@@ -2704,8 +2615,6 @@ void gfInitRepository
         gfReadObjectByHash(repo, hash, head);
         pdSVFree(&headFile);
     }
-
-    readMIDX(repo, head->hash);
 
     pdSVFree(&configFile);
     pdSVFree(&toFree);

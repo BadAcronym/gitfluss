@@ -311,9 +311,8 @@ f_internal void threadProcessRepository
         return;
     }
 
-    pdArr(StringView*) visited = 0;
-    pdQueue(BinBuffer) pending = 0;
-    pdArrReserve(visited, 256);
+    pdArr(BinBuffer)   visited[256] = {0};
+    pdStack(BinBuffer) pending      = 0;
 
     do
     {
