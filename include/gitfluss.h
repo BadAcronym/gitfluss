@@ -2,6 +2,7 @@
 #define GF_HEADER
 
 #include "pd_util.h"
+#include "pd_queue.h"
 #include "pd_dyn_arr.h"
 #include "pd_string_view.h"
 
@@ -209,7 +210,7 @@ gfObjectOffset;
 
 typedef struct gfCommitInfo
 {
-    StringView        hash;
+    BinBuffer         hash;
     StringView        summary;
     pdArr(StringView) parentHashes;
     StringView        authorName;
@@ -324,18 +325,23 @@ extern void gfReadArgs
 
 extern void gfInitRepository
 (
-    gfRepository          *repo,
-    gfCommitInfo          *head,
-    pdArr(gfObjectOffset) objof,
-    pdArr(gfCommitInfo*)  commitTable
+    gfRepository *repo,
+    gfCommitInfo *head
 );
 
-extern bool gfGetCommitInfo
+extern bool gfRevwalkNext
 (
-    gfRepository         *repo,
-    StringView           hash,
-    gfCommitInfo         *commit,
-    pdArr(gfCommitInfo*) commitTable
+    gfRepository       *repo,
+    gfCommitInfo       *commit,
+    pdQueue(BinBuffer) pending,
+    pdArr(StringView*) visited
+);
+
+extern bool gfReadObjectByHash
+(
+    gfRepository *repo,
+    BinBuffer    hash,
+    gfCommitInfo *commit
 );
 
 extern void gfFreeCommit

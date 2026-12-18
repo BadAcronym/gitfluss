@@ -297,19 +297,13 @@ f_internal void threadProcessRepository
 
     bool anyAuthor = false;
 
-    pdArr(gfObjectOffset) objof = 0;
-    pdArrReserve(objof, 128);
-
     pdArr(gfCommitInfo)table[256] = {0};
 
     gfCommitInfo commit = {0};
     gfRepository repo   = {0};
     repo.path           = data->repository;
     repo.repoCount      = repoCount;
-    gfInitRepository(&repo, &commit, objof, table);
-
-    pdArr(StringView) missedQueue     = 0;
-    pdArr(StringView) seenHashes[256] = {0};
+    gfInitRepository(&repo, &commit);
 
     if(!commit.hash.data && !commit.hash.size)
     {
@@ -317,34 +311,13 @@ f_internal void threadProcessRepository
         return;
     }
 
-    GF_ASSERT(commit.hash.size == repo.oidSize * 2, "commit's hash size %"PRIu64
-              "does not match the expected size of %"PRIu64,
-              commit.hash.size, (u64)repo.oidSize * 2);
+    pdArr(StringView*) visited = 0;
+    pdQueue(BinBuffer) pending = 0;
+    pdArrReserve(visited, 256);
 
-    pdArrReserve(missedQueue, 8);
-    for(;;)
+    do
     {
         GF_TRACE("analyzing commit: '"PRI_SV"'", ARG_SV(commit.hash));
-
-        u08 firstTwo = gfTwoCharsToByte(commit.hash.data[0], commit.hash.data[1]);
-
-        bool duplicate = false;
-        if(seenHashes[firstTwo] && pdArrSize(seenHashes[firstTwo]))
-        {
-            for(u64 i = 0; i < pdArrSize(seenHashes[firstTwo]); ++i)
-            {
-                if(pdSVSame(commit.hash, seenHashes[firstTwo][i]))
-                {
-                    duplicate = true;
-                    break;
-                }
-            }
-        }
-
-        if(duplicate)
-        {
-            goto nextCommit;
-        }
 
         bool counts = anyAuthor;
 
@@ -352,7 +325,7 @@ f_internal void threadProcessRepository
            commit.authorTime > set->endYearTime
         ){
             GF_TRACE("skipped out-of-time commit: '"PRI_SV"'", ARG_SV(commit.hash));
-            goto nextCommit;
+            continue;
         }
 
         for(u16 j = 0; !counts && j < authorcount; ++j)
@@ -411,88 +384,8 @@ f_internal void threadProcessRepository
         {
             printf("unmatched author: "PRI_SV"\n", ARG_SV(commit.authorMail));
         }
-
-        pdArrPush(seenHashes[firstTwo], pdSVCpy(commit.hash));
-
-    nextCommit:
-        if(!commit.parentHashes || !pdArrSize(commit.parentHashes))
-        {
-            GF_TRACE("dead end for this branch.");
-
-            if(!missedQueue || !pdArrSize(missedQueue))
-            {
-                break;
-            }
-
-            GF_TRACE("new branch with commit: '"PRI_SV"'", ARG_SV(missedQueue[0]));
-
-            pdArrPush(commit.parentHashes, pdSVCpy(missedQueue[0]));
-            pdSVFree(&missedQueue[0]);
-            pdArrRemove(missedQueue, 0, (StringView){0});
-        }
-
-        while(pdArrSize(commit.parentHashes) > 1)
-        {
-            u64 last = pdArrSize(commit.parentHashes) - 1;
-
-            firstTwo = gfTwoCharsToByte(commit.parentHashes[last].data[0],
-                                        commit.parentHashes[last].data[1]);
-            bool seen = false;
-            if(seenHashes[firstTwo] && pdArrSize(seenHashes[firstTwo]))
-            {
-                for(u64 i = 0; i < pdArrSize(seenHashes[firstTwo]); ++i)
-                {
-                    if(pdSVSame(commit.parentHashes[last], seenHashes[firstTwo][i]))
-                    {
-                        seen = true;
-                        break;
-                    }
-                }
-            }
-
-            if(!seen)
-            {
-                GF_TRACE("saving extra parent for later: '"PRI_SV"'",
-                         ARG_SV(commit.parentHashes[last]));
-                pdArrPush(missedQueue, pdSVCpy(commit.parentHashes[last]));
-            }
-
-            pdSVFree(&commit.parentHashes[last]);
-            pdArrRemove(commit.parentHashes, last, (StringView){0});
-        }
-
-        StringView parentHash = pdSVCpy(commit.parentHashes[0]);
-
-        if(!gfGetCommitInfo(&repo, parentHash, &commit, table))
-        {
-            GF_TRACE("couldn't get commit info from parent: '"PRI_SV"'",
-                     ARG_SV(parentHash));
-            pdSVFree(&parentHash);
-            break;
-        }
-        pdSVFree(&parentHash);
     }
-
-    for(u16 i = 0; i < 256; ++i)
-    {
-        if(seenHashes[i])
-        {
-            for(u16 j = 0; j < pdArrSize(seenHashes[i]); ++j)
-            {
-                pdSVFree(&seenHashes[i][j]);
-            }
-            pdArrFree(seenHashes[i]);
-        }
-    }
-
-    if(missedQueue)
-    {
-        for(u16 i = 0; i < pdArrSize(missedQueue); ++i)
-        {
-            pdSVFree(&missedQueue[i]);
-        }
-        pdArrFree(missedQueue);
-    }
+    while(gfRevwalkNext(&repo, &commit, pending, visited));
 
     if(repoCommitCount > set->repoMax)
     {
@@ -519,7 +412,6 @@ f_internal void threadProcessRepository
         pdArrFree(table[i]);
     }
 
-    gfFreeCommit(&commit);
     pdSVFree(&repo.path);
     pdSVFree(&repo.fileList);
 
