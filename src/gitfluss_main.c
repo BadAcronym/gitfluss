@@ -316,7 +316,11 @@ f_internal void threadProcessRepository
 
     do
     {
-        GF_TRACE("analyzing commit: '"PRI_SV"'", ARG_SV(commit.hash));
+        GF_TRACE("analysing commit: '0x%x%x%x%x%x%x%x%x...'",
+                 commit.hash.data[0], commit.hash.data[1],
+                 commit.hash.data[2], commit.hash.data[3],
+                 commit.hash.data[4], commit.hash.data[5],
+                 commit.hash.data[6], commit.hash.data[7]);
 
         bool counts = anyAuthor;
 

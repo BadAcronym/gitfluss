@@ -209,15 +209,15 @@ gfObjectOffset;
 
 typedef struct gfCommitInfo
 {
-    BinBuffer         hash;
-    StringView        summary;
-    pdArr(StringView) parentHashes;
-    StringView        authorName;
-    StringView        authorMail;
-    StringView        committerName;
-    StringView        committerMail;
-    i64               authorTime;
-    i64               committerTime;
+    BinBuffer          hash;
+    StringView         summary;
+    pdStack(BinBuffer) parentHashes;
+    StringView         authorName;
+    StringView         authorMail;
+    StringView         committerName;
+    StringView         committerMail;
+    i64                authorTime;
+    i64                committerTime;
 }
 gfCommitInfo;
 

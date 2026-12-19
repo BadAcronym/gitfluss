@@ -103,18 +103,16 @@ void gfFreeCommit
     commit->authorTime    = 0;
     commit->committerTime = 0;
 
-    // TESTING: idk if we need to free? we'll see.
-    free(commit->hash.data);
-    // pdSVFree(&commit->hash);
+    pdBBFree(&commit->hash);
     pdSVFree(&commit->summary);
 
     if(commit->parentHashes)
     {
-        for(u16 i = 0; i < pdArrSize(commit->parentHashes); ++i)
+        for(u16 i = 0; i < pdStackSize(commit->parentHashes); ++i)
         {
-            pdSVFree(&commit->parentHashes[i]);
+            pdBBFree(&commit->parentHashes[i]);
         }
-        pdArrFree(commit->parentHashes);
+        pdStackFree(commit->parentHashes);
         commit->parentHashes = 0;
     }
 
@@ -138,14 +136,16 @@ f_internal bool readCommitFromPtr
     commit->hash = hash;
 
     char lineBuf[1024] = {0};
-    String line = {0};
+
+    String line;
     line.data = lineBuf;
+    line.size = 1024;
 
     StringView commitBufSV = {0};
     commitBufSV.data = (char*)commitBuf;
     commitBufSV.size = bufsize;
 
-    pdArrReserve(commit->parentHashes, 2);
+    pdStackReserve(commit->parentHashes, 2);
 
     u64 index = 0;
     while(pdSVReadLine(commitBufSV, &index, &line, 1024))
@@ -155,7 +155,15 @@ f_internal bool readCommitFromPtr
             line.data += parentIdent.size + 1;
             line.size -= parentIdent.size + 1;
 
-            pdArrPush(commit->parentHashes, pdSVCpy(*((StringView*)&line)));
+            u08 *parentBuf = malloc(hash.size);
+
+            BinBuffer numericalParent;
+            numericalParent.data = parentBuf;
+            numericalParent.size = hash.size;
+
+            gfHexStringToValue(line.data, (u08)hash.size, parentBuf);
+
+            pdStackPush(commit->parentHashes, numericalParent);
         }
         else if(pdSVFind(authorIdent, *((StringView*)&line)) == line.data)
         {
@@ -2436,12 +2444,12 @@ bool gfReadObjectByHash
 
         GF_ERROR("could not find commit with hash '"PRI_SV"' anywhere.",
                  ARG_SV(textualHash));
+        return false;
     }
 
     return true;
 }
 
-// TODO: figure out whether hashes should be numerical here?
 bool gfRevwalkNext
 (
     gfRepository       *repo,
@@ -2449,10 +2457,30 @@ bool gfRevwalkNext
     pdStack(BinBuffer) pending,
     pdArr(BinBuffer*)  visited
 ){
-    // TODO: revWalk up, move with one parent into commit, the others (if any) into
-    // pending.
+    if(commit->parentHashes)
+    {
+        while(pdStackSize(commit->parentHashes))
+        {
+            BinBuffer parent = {0};
+            pdStackPop(commit->parentHashes, parent);
+            pdStackPush(pending, parent);
+        }
+    }
 
-    return false;
+    if(!pending || !pdStackSize(pending))
+    {
+        return false;
+    }
+
+    BinBuffer nextHash = {0};
+    pdStackPop(pending, nextHash);
+    if(!gfReadObjectByHash(repo, nextHash, commit))
+    {
+        return false;
+    }
+    pdArrPush(visited[*(u08*)nextHash.data], nextHash);
+
+    return true;
 }
 
 // FIXME: allow handling .git FILE that points to a worktree's git directory.
@@ -2531,8 +2559,10 @@ void gfInitRepository
         return;
     }
 
+    GF_TRACE("readHead: '"PRI_SV"'", ARG_SV(readHead));
+
     const char *refLoc = pdSVFind(refIdent, readHead);
-    if(refLoc && !(refLoc == readHead.data))
+    if(!refLoc || !(refLoc == readHead.data))
     {
         GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(readHead));
 
@@ -2593,7 +2623,9 @@ void gfInitRepository
 
             String line = {0};
             line.data = lineBuf;
+            line.size = GF_MAX_PATH;
 
+            bool found = false;
             u64 index = 0;
             while(index < headFile.size)
             {
@@ -2602,10 +2634,16 @@ void gfInitRepository
 
                 if(pdSVSame(path, headPackedIdent))
                 {
-                    gfHexStringToValue(lineBuf, repo->oidSize, hashBuf);
+                    gfHexStringToValue(path.data, repo->oidSize, hashBuf);
                     GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(line));
+                    found = true;
                     break;
                 }
+            }
+
+            if(!found)
+            {
+                GF_ERROR("couldn't actually find packed ref HEAD.");
             }
         }
 
@@ -2614,6 +2652,13 @@ void gfInitRepository
 
         gfReadObjectByHash(repo, hash, head);
         pdSVFree(&headFile);
+    }
+
+    // FIXME: it's already bad here.
+    GF_TRACE("TESTING: (leaving gfInitRepository):");
+    for(u08 i = 0; i < repo->oidSize; ++i)
+    {
+        GF_TRACE("0x%x", head->parentHashes[0].data[i]);
     }
 
     pdSVFree(&configFile);

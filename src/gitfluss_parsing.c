@@ -4,6 +4,7 @@
 #include "pd_path.h"
 
 s_global StringView sep             = { .data = ";",          .size = 1  };
+s_global StringView commentIdent    = { .data = "//",         .size = 2  };
 s_global StringView repolistIdent   = { .data = "repolist",   .size = 8  };
 s_global StringView authorlistIdent = { .data = "authorlist", .size = 10 };
 s_global StringView authorIdent     = { .data = "author",     .size = 6  };
@@ -199,8 +200,7 @@ void gfAddAuthorlist
     {
         pdSVReadLine(authorList, &index, &line, GF_MAX_PATH);
 
-        StringView commentSV   = pdCstrSV("//");
-        const char *commentloc = pdSVFind(commentSV, *(StringView*)&line);
+        const char *commentloc = pdSVFind(commentIdent, *(StringView*)&line);
         if(commentloc == lineBuf)
         {
             continue;
@@ -328,8 +328,7 @@ void gfAddPathlist
     {
         pdSVReadLine(pathList, &index, &line, GF_MAX_PATH);
 
-        StringView commentSV   = pdCstrSV("//");
-        const char *commentloc = pdSVFind(commentSV, *(StringView*)&line);
+        const char *commentloc = pdSVFind(commentIdent, *(StringView*)&line);
         if(commentloc == lineBuf)
         {
             continue;
@@ -399,69 +398,79 @@ void gfReadConfig
     StringView streakSV  = pdCstrSV("streak:");
     StringView trueSV    = pdCstrSV("true");
 
-    FILE *file = fopen(pathExpanded, "r");
-    if(!file)
+    StringView fileSV;
+
+    if(pdVerifyPath(conf) == PD_TYPE_FILE)
     {
-        file = fopen(fallbackExpanded, "r");
-        if(!file)
-        {
-            return;
-        }
+        fileSV = pdSVReadFile(pathExpanded);
+    }
+    else
+    {
+        fileSV = pdSVReadFile(fallbackExpanded);
     }
 
-    char buf[GF_BUFSIZE];
-    while(fgets(buf, GF_BUFSIZE, file))
+    if(!fileSV.data)
     {
-        StringView buffer;
-        buffer.data = buf;
-        buffer.size = GF_BUFSIZE;
+        GF_ERROR("failed to read gitfluss config file.");
+        return;
+    }
 
-        StringView commentSV  = pdCstrSV("//");
-        const char *commentloc = pdSVFind(commentSV, buffer);
-        if(commentloc == buf)
+    char lineBuf[2048];
+
+    size index = 0;
+    while(index < fileSV.size)
+    {
+        String line;
+        line.data = lineBuf;
+        line.size = 2048;
+
+        pdSVReadLine(fileSV, &index, &line, 2048);
+
+        const char *commentloc = pdSVFind(commentIdent, *(StringView*)&line);
+        if(commentloc == lineBuf)
         {
             continue;
         }
 
-        const char* authorlistloc = pdSVFind(authorlistSV, buffer);
+        const char* authorlistloc = pdSVFind(authorlistSV, *(StringView*)&line);
         if(authorlistloc)
         {
-            StringView authorlist = pdCstrSV(buffer.data + authorlistSV.size + 1);
+            StringView authorlist = pdCstrSV(line.data + authorlistSV.size + 1);
 
             gfAddAuthorlist(config, authorlist);
             continue;
         }
 
-        const char* repolistloc = pdSVFind(repolistSV, buffer);
+        const char* repolistloc = pdSVFind(repolistSV, *(StringView*)&line);
         if(repolistloc)
         {
-            StringView repolist = pdCstrSV(buffer.data + repolistSV.size + 1);
+            StringView repolist = pdCstrSV(line.data + repolistSV.size + 1);
 
             gfAddPathlist(config, repolist);
             continue;
         }
 
-        const char* authorloc = pdSVFind(authorSV, buffer);
+        const char* authorloc = pdSVFind(authorSV, *(StringView*)&line);
         if(authorloc)
         {
-            StringView author = pdCstrSV(buffer.data + authorSV.size + 1);
+            StringView author = pdCstrSV(line.data + authorSV.size + 1);
 
             gfAddAuthor(config, author);
             continue;
         }
 
-        const char* colourloc = pdSVFind(colourSV, buffer);
+        const char* colourloc = pdSVFind(colourSV, *(StringView*)&line);
         if(colourloc)
         {
-            StringView chosenSV = pdCstrSV(buffer.data + colourSV.size + 1);
+            StringView chosenSV = pdCstrSV(line.data + colourSV.size + 1);
             setColour(config, chosenSV);
             continue;
         }
 
-        const char* infoloc = pdSVFind(infoSV, buffer);
+        const char* infoloc = pdSVFind(infoSV, *(StringView*)&line);
         if(infoloc)
         {
-            StringView setSV = pdCstrSV(buffer.data + infoSV.size + 1);
+            StringView setSV = pdCstrSV(line.data + infoSV.size + 1);
 
             if(pdSVSame(setSV, trueSV))
             {
@@ -470,10 +479,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* monoloc = pdSVFind(monoSV, buffer);
+        const char* monoloc = pdSVFind(monoSV, *(StringView*)&line);
         if(monoloc)
         {
-            StringView setSV = pdCstrSV(buffer.data + monoSV.size + 1);
+            StringView setSV = pdCstrSV(line.data + monoSV.size + 1);
 
             if(pdSVSame(setSV, trueSV))
             {
@@ -482,10 +491,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* profileloc = pdSVFind(profileSV, buffer);
+        const char* profileloc = pdSVFind(profileSV, *(StringView*)&line);
         if(profileloc)
         {
-            StringView setSV = pdCstrSV(buffer.data + profileSV.size + 1);
+            StringView setSV = pdCstrSV(line.data + profileSV.size + 1);
 
             if(pdSVSame(setSV, trueSV))
             {
@@ -494,10 +503,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* heat0loc = pdSVFind(heat0SV, buffer);
+        const char* heat0loc = pdSVFind(heat0SV, *(StringView*)&line);
         if(heat0loc)
         {
-            StringView setSV = pdCstrSV(buffer.data + heat0SV.size + 1);
+            StringView setSV = pdCstrSV(line.data + heat0SV.size + 1);
 
             char *small_buf = malloc(8);
             pdSVCstr(setSV, small_buf);
@@ -505,10 +514,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* heat1loc = pdSVFind(heat1SV, buffer);
+        const char* heat1loc = pdSVFind(heat1SV, *(StringView*)&line);
         if(heat1loc)
         {
-            StringView setSV = pdCstrSV(buffer.data + heat1SV.size + 1);
+            StringView setSV = pdCstrSV(line.data + heat1SV.size + 1);
 
             char *small_buf = malloc(8);
             pdSVCstr(setSV, small_buf);
@@ -516,10 +525,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* heat2loc = pdSVFind(heat2SV, buffer);
+        const char* heat2loc = pdSVFind(heat2SV, *(StringView*)&line);
         if(heat2loc)
         {
-            StringView setSV = pdCstrSV(buffer.data + heat2SV.size + 1);
+            StringView setSV = pdCstrSV(line.data + heat2SV.size + 1);
 
             char *small_buf = malloc(8);
             pdSVCstr(setSV, small_buf);
@@ -527,10 +536,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* heat3loc = pdSVFind(heat3SV, buffer);
+        const char* heat3loc = pdSVFind(heat3SV, *(StringView*)&line);
         if(heat3loc)
         {
-            StringView setSV = pdCstrSV(buffer.data + heat3SV.size + 1);
+            StringView setSV = pdCstrSV(line.data + heat3SV.size + 1);
 
             char *small_buf = malloc(8);
             pdSVCstr(setSV, small_buf);
@@ -538,10 +547,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* heat4loc = pdSVFind(heat4SV, buffer);
+        const char* heat4loc = pdSVFind(heat4SV, *(StringView*)&line);
         if(heat4loc)
         {
-            StringView setSV = pdCstrSV(buffer.data + heat4SV.size + 1);
+            StringView setSV = pdCstrSV(line.data + heat4SV.size + 1);
 
             char *small_buf = malloc(8);
             pdSVCstr(setSV, small_buf);
@@ -549,10 +558,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* charloc = pdSVFind(charSV, buffer);
+        const char* charloc = pdSVFind(charSV, *(StringView*)&line);
         if(charloc)
         {
-            StringView setSV = pdCstrSV(buffer.data + charSV.size + 1);
+            StringView setSV = pdCstrSV(line.data + charSV.size + 1);
 
             char *small_buf = malloc(8);
             pdSVCstr(setSV, small_buf);
@@ -560,17 +569,17 @@ void gfReadConfig
             continue;
         }
 
-        const char* yearloc = pdSVFind(yearsSV, buffer);
+        const char* yearloc = pdSVFind(yearsSV, *(StringView*)&line);
         if(yearloc)
         {
-            config->years = parseYear(buffer.data + yearsSV.size + 1);
+            config->years = parseYear(line.data + yearsSV.size + 1);
             continue;
         }
 
-        const char* summaryloc = pdSVFind(summarySV, buffer);
+        const char* summaryloc = pdSVFind(summarySV, *(StringView*)&line);
         if(summaryloc)
         {
-            StringView setSV = pdCstrSV(buffer.data + summarySV.size + 1);
+            StringView setSV = pdCstrSV(line.data + summarySV.size + 1);
 
             if(pdSVSame(setSV, trueSV))
             {
@@ -579,10 +588,10 @@ void gfReadConfig
             continue;
         }
 
-        const char* streakloc = pdSVFind(streakSV, buffer);
+        const char* streakloc = pdSVFind(streakSV, *(StringView*)&line);
         if(streakloc)
         {
-            StringView setSV = pdCstrSV(buffer.data + streakSV.size + 1);
+            StringView setSV = pdCstrSV(line.data + streakSV.size + 1);
 
             if(pdSVSame(setSV, trueSV))
             {
@@ -591,11 +600,8 @@ void gfReadConfig
             continue;
         }
 
-        StringView path = pdCstrSV(buffer.data);
-        gfAddPath(config, path);
+        gfAddPath(config, *(StringView*)&line);
     }
-
-    fclose(file);
 }
 
 f_internal void printSpecMissing
