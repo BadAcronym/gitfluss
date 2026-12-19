@@ -221,18 +221,7 @@ f_internal bool readCommitFromPtr
     }
 
     // GF_TRACE("read commit:");
-    // GF_TRACE("commit->hash:          '"PRI_SV"'", ARG_SV(commit->hash));
     // GF_TRACE("commit->summary:       '"PRI_SV"'", ARG_SV(commit->summary));
-    //
-    // #ifdef GF_PRI_TRACE
-    // if(commit->parentHashes)
-    // {
-    //     for(u16 i = 0; i < pdArrSize(commit->parentHashes); ++i)
-    //     {
-    //         GF_TRACE("commit->parentHash:    '"PRI_SV"'", ARG_SV(commit->parentHashes[i]));
-    //     }
-    // }
-    // #endif
     //
     // GF_TRACE("commit->authorName:    '"PRI_SV"'", ARG_SV(commit->authorName));
     // GF_TRACE("commit->authorMail:    '"PRI_SV"'", ARG_SV(commit->authorMail));
@@ -1270,7 +1259,7 @@ f_internal bool resolveObjRecurse
 
     u08        lastTwo = entryStart & 0xFF;
     gfPackInfo *arr    = cache ? cache[lastTwo] : 0;
-    if(arr)
+    if(arr && entryStart != U64MAX)
     {
         u64 arrSize = pdArrSize(arr);
         GF_TRACE("LOOKING FOR CACHED OBJECT FOR OFFSET: %"PRIu64, outInfo->offset);
@@ -1295,32 +1284,43 @@ f_internal bool resolveObjRecurse
     {
         GF_TRACE("resolving by name and not by offset.");
 
-        u32 packFileID = 0;
-        u64 offset     = 0;
+        u32 packID = 0;
+        u64 offset = 0;
 
-        // FIXME: implement this
-        // if(findObjectInMIDX(info->repo, info->hash, &packFileID, &offset))
-        // {
-        //     u08        *savedPackFile = info->repo->packFiles[info->packFileID].data;
-        //     u64        savedFileSize  = info->repo->packFiles[info->packFileID].size;
-        //     u64        *savedIndex    = info->index;
-        //     BinBuffer  savedHash      = info->hash;
-        //
-        //     return false;
-        //
-        //     info->packFile = readPack.data;
-        //     info->fileSize = readPack.size;
-        //     info->index    = &offset;
-        //
-        //     bool success = resolveObjRecurse(info);
-        //
-        //     info->packFile = savedPackFile;
-        //     info->fileSize = savedFileSize;
-        //     info->index    = savedIndex;
-        //     info->hash     = savedHash;
-        // }
+        if(!findObjectInMIDX(info->repo, info->hash, &packID, &offset))
+        {
+            return resolveObjOnDisk(info);
+        }
 
-        return resolveObjOnDisk(info);
+        if(offset >= info->repo->packFiles[packID].size)
+        {
+            GF_ERROR("MIDX returned an invalid offset %"PRIu64" for pack %"PRIu32".",
+                     offset, packID);
+            return false;
+        }
+
+        u32       savedPackID = info->packFileID;
+        u64      *savedIndex  = info->index;
+        BinBuffer savedHash   = info->hash;
+        bool      savedFirst  = info->firstCall;
+
+        info->packFileID = packID;
+        info->index      = &offset;
+
+        bool ok = resolveObjRecurse(info);
+
+        info->packFileID = savedPackID;
+        info->index      = savedIndex;
+        info->hash       = savedHash;
+        info->firstCall  = savedFirst;
+
+        if(!ok)
+        {
+            GF_ERROR("could not resolve REF_DELTA base by OID.");
+            return false;
+        }
+
+        return true;
     }
 
     GF_TRACE("resolving by offset...");
@@ -2232,92 +2232,12 @@ f_internal bool resolveObjRecurse
 //     free(chainFile.data);
 // }
 
-// NOTE: really shouldn't need this.
-// f_internal bool resolveFromPackfiles
+// TODO: turn this into a resolve-one-commit-from-packfiles deal
+// f_internal bool resolveCommitFromPackfiles
 // (
-//     gfRepository          *repo,
-//     BinBuffer             head,
-//     pdArr(gfObjectOffset) objof
+//     gfRepository *repo,
+//     BinBuffer    hash
 // ){
-//     readMIDX(repo, head);
-//     readCommitGraph(repo, head);
-//
-//     pdArr(gfPackInfo) cache[256] = {0};
-//     if(repo->midxFile.data && repo->commitGraphFile.data)
-//     {
-//         objof = readObjectsFromMIDX(repo, head, objof);
-//         if(objof)
-//         {
-//             size count = pdArrSize(objof);
-//             size start = 0;
-//
-//             for(size i = 0; i < pdArrSize(repo->packFiles); ++i)
-//             {
-//                 size end     = start + 1;
-//                 u32  startID = objof[start].packFileID;
-//
-//                 if(startID > i)
-//                 {
-//                     i = startID;
-//                 }
-//
-//                 while(end < count && startID == objof[end].packFileID)
-//                 {
-//                     ++end;
-//                 }
-//
-//                 gfObjectOffset *objofSlice = objof + start;
-//
-//                 GF_TRACE("reading %"PRIu64" objects from packfile.", end - start);
-//
-//                 if(!readCommitsFromOffsets(repo, repo->packFiles[startID], objofSlice,
-//                                            end - start, cache)
-//                 ){
-//                     GF_ERROR("failed to read commits from offsets.");
-//                     return false;
-//                 }
-//
-//                 start = end;
-//
-//                 if(startID == pdArrSize(repo->packFiles))
-//                 {
-//                     break;
-//                 }
-//             }
-//
-//             for(u16 i = 0; i < 256; ++i)
-//             {
-//                 if(!cache[i])
-//                 {
-//                     continue;
-//                 }
-//
-//                 u64 arrSize = pdArrSize(cache[i]);
-//                 for(u64 j = 0; j < arrSize; ++j)
-//                 {
-//                     if(cache[i][j].data)
-//                     {
-//                         free(cache[i][j].data);
-//                     }
-//                 }
-//
-//                 pdArrFree(cache[i]);
-//             }
-//
-//             size arrSize = pdArrSize(objof);
-//             for(size i = 0; i < arrSize; ++i)
-//             {
-//                 pdSVFree(&objof[i].hash);
-//             }
-//
-//             pdArrFree(objof);
-//
-//             return true;
-//         }
-//     }
-//
-//     GF_TRACE("fallback to reading all packfiles manually.");
-//
 //     if(!repo->fileCount)
 //     {
 //         GF_TRACE("found no files in .git/objects/pack folder.");
@@ -2334,15 +2254,7 @@ f_internal bool resolveObjRecurse
 //
 //     gfThread threads[repo->fileCount];
 //     gfPackedThreadData threadData[repo->fileCount];
-//     gfThreadLock tableLocks[256] = {0};
 //     char tmpBufs[repo->fileCount * GF_MAX_PATH];
-//
-//     #ifdef BUILD_WINDOWS
-//         for(u16 i = 0; i < 256; ++i)
-//         {
-//             InitializeSRWLock(&tableLocks[i]);
-//         }
-//     #endif
 //
 //     char packBuf[GF_MAX_PATH];
 //     StringView packIdent = pdCstrSV("/.git/objects/pack/");
@@ -2402,12 +2314,14 @@ bool gfReadObjectByHash
 
     GF_ASSERT(hash.data, "cannot lookup commit with no hash.");
 
+    BinBuffer hashCopy = pdBBCpy(hash);
+
     gfFreeCommit(commit);
 
     u32 packID = 0;
     u64 offset = 0;
 
-    if(findObjectInMIDX(repo, hash, &packID, &offset))
+    if(findObjectInMIDX(repo, hashCopy, &packID, &offset))
     {
         gfPackInfo        outInfo    = {0};
         pdArr(gfPackInfo) cache[256] = {0};
@@ -2415,7 +2329,7 @@ bool gfReadObjectByHash
         gfRecurseInfo info = {0};
         info.repo       = repo;
         info.packFileID = packID;
-        info.hash       = hash;
+        info.hash       = hashCopy;
         info.cache      = cache;
         info.index      = &offset;
         info.outInfo    = &outInfo;
@@ -2429,23 +2343,28 @@ bool gfReadObjectByHash
 
         GF_ASSERT(outInfo.type == GF_OBJ_COMMIT, "resolved a non-commit object.");
 
-        return readCommitFromPtr(outInfo.data, commit, hash, outInfo.size);
+        return readCommitFromPtr(outInfo.data, commit, hashCopy, outInfo.size);
     }
 
-    if(!readCommitFromDisk(repo, hash, commit))
+    if(readCommitFromDisk(repo, hashCopy, commit))
     {
-        char textualBuf[repo->oidSize * 2];
-
-        StringView textualHash;
-        textualHash.data = textualBuf;
-        textualHash.size = repo->oidSize * 2;
-
-        gfValueToHexString(hash.data, repo->oidSize, textualBuf);
-
-        GF_ERROR("could not find commit with hash '"PRI_SV"' anywhere.",
-                 ARG_SV(textualHash));
-        return false;
+        return true;
     }
+
+    // if(!readCommitFromPackfiles)
+    // {
+    //     char textualBuf[repo->oidSize * 2];
+    //
+    //     StringView textualHash;
+    //     textualHash.data = textualBuf;
+    //     textualHash.size = repo->oidSize * 2;
+    //
+    //     gfValueToHexString(hashCopy.data, repo->oidSize, textualBuf);
+    //
+    //     GF_ERROR("could not find commit with hashCopy '"PRI_SV"' anywhere.",
+    //              ARG_SV(textualHash));
+    //     return false;
+    // }
 
     return true;
 }
@@ -2600,7 +2519,8 @@ void gfInitRepository
             headFile = pdSVReadFile(headBuf);
             if(!headFile.data)
             {
-                GF_ERROR("failed to open file: '%s'", headBuf);
+                GF_ERROR("failed to read HEAD file: '%s'", headBuf);
+                return;
             }
 
             gfHexStringToValue(headFile.data, repo->oidSize, hashBuf);
@@ -2625,8 +2545,8 @@ void gfInitRepository
             line.data = lineBuf;
             line.size = GF_MAX_PATH;
 
+            u64  index = 0;
             bool found = false;
-            u64 index = 0;
             while(index < headFile.size)
             {
                 pdSVReadLine(headFile, &index, &line, GF_MAX_PATH);
@@ -2634,7 +2554,7 @@ void gfInitRepository
 
                 if(pdSVSame(path, headPackedIdent))
                 {
-                    gfHexStringToValue(path.data, repo->oidSize, hashBuf);
+                    gfHexStringToValue(lineBuf, repo->oidSize, hashBuf);
                     GF_TRACE("identified HEAD: '"PRI_SV"'", ARG_SV(line));
                     found = true;
                     break;
@@ -2644,6 +2564,7 @@ void gfInitRepository
             if(!found)
             {
                 GF_ERROR("couldn't actually find packed ref HEAD.");
+                return;
             }
         }
 
@@ -2654,12 +2575,8 @@ void gfInitRepository
         pdSVFree(&headFile);
     }
 
-    // FIXME: it's already bad here.
-    GF_TRACE("TESTING: (leaving gfInitRepository):");
-    for(u08 i = 0; i < repo->oidSize; ++i)
-    {
-        GF_TRACE("0x%x", head->parentHashes[0].data[i]);
-    }
+    // FIXME: somehow, we don't always resolve the HEAD hash? does it get freed
+    // somewhere along the way? D:
 
     pdSVFree(&configFile);
     pdSVFree(&toFree);
