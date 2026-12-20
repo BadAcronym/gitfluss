@@ -297,19 +297,12 @@ f_internal void threadProcessRepository
 
     bool anyAuthor = false;
 
-    pdArr(gfCommitInfo)table[256] = {0};
-
     gfCommitInfo commit = {0};
     gfRepository repo   = {0};
-    repo.path           = data->repository;
-    repo.repoCount      = repoCount;
-    gfInitRepository(&repo, &commit);
+    repo.path      = data->repository;
+    repo.repoCount = repoCount;
 
-    if(!commit.hash.data && !commit.hash.size)
-    {
-        GF_ERROR("initialized repository's head has no hash.");
-        return;
-    }
+    gfInitRepository(&repo, &commit);
 
     pdArr(BinBuffer)   visited[256] = {0};
     pdStack(BinBuffer) pending      = 0;
@@ -400,23 +393,7 @@ f_internal void threadProcessRepository
         gfUnlock(&set->lock);
     }
 
-    for(u16 i = 0; i < 256; ++i)
-    {
-        if(!table[i])
-        {
-            continue;
-        }
-
-        u64 arraySize = pdArrSize(table[i]);
-        for(u64 j = 0; j < arraySize; ++j)
-        {
-            gfFreeCommit(&table[i][j]);
-        }
-        pdArrFree(table[i]);
-    }
-
     pdSVFree(&repo.path);
-    pdSVFree(&repo.fileList);
 
     if(repo.packFiles)
     {
@@ -438,14 +415,10 @@ f_internal void threadProcessRepository
         pdArrFree(repo.idxFileNames);
     }
 
-    if(repo.commitGraphLayers)
+    pdStackFree(pending);
+    for(u16 i = 0; i < 256; ++i)
     {
-        pdArrFree(repo.commitGraphLayers);
-    }
-
-    if(repo.commitGraphFile.data)
-    {
-        free(repo.commitGraphFile.data);
+        pdArrFree(visited[i]);
     }
 
     if(repo.midxFile.data)
@@ -496,7 +469,7 @@ f_internal void gatherData
         threadData[i].set         = set;
         threadData[i].flags       = config->flags;
 
-        GF_TRACE("thread %u: analyzing repository: '"PRI_SV"'",
+        GF_TRACE("thread %u: analysing repository: '"PRI_SV"'",
                  i, ARG_SV(threadData[i].repository));
 
         gfDispatchThread(&threads[i], (void*)threadProcessRepository, &threadData[i]);

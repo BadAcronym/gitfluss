@@ -167,16 +167,23 @@ typedef struct gfCommitGraphLayer
 }
 gfCommitGraphLayer;
 
+typedef struct gfCache
+{
+    u32               packFileID;
+    pdArr(gfPackInfo) *objects;
+}
+gfCache;
+
 typedef struct gfRepository
 {
     StringView                path;
     u08                       oidSize;
-    StringView                fileList;
-    u32                       fileCount;
     u32                       repoCount;
     u08                       flags;
     BinBuffer                 midxFile;
-    BinBuffer                 commitGraphFile;
+    BinBuffer                 singlePackfile;
+    BinBuffer                 singleIdxfile;
+    pdArr(gfCache)            caches;
     pdArr(StringView)         idxFileNames;
     pdArr(BinBuffer)          packFiles;
     pdArr(gfCommitGraphLayer) commitGraphLayers;
@@ -191,8 +198,8 @@ typedef struct gfRecurseInfo
 {
     gfRepository       *repo;
     u32                packFileID;
+    BinBuffer          fallbackPackfile;
     BinBuffer          hash;
-    pdArr(gfPackInfo*) cache;
     u64                *index;
     gfPackInfo         *outInfo;
     bool               firstCall;
@@ -232,16 +239,6 @@ typedef struct gfRepoThreadData
     gfDisplaySettings *set;
 }
 gfRepoThreadData;
-
-typedef struct gfPackedThreadData
-{
-    gfRepository         *repo;
-    u32                  id;
-    StringView           idxPath;
-    pdArr(gfCommitInfo*) table;
-    pdArr(gfThreadLock)  tableLocks;
-}
-gfPackedThreadData;
 
 extern u08 gfTwoCharsToByte
 (
