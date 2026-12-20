@@ -329,8 +329,8 @@ extern bool gfRevwalkNext
 (
     gfRepository       *repo,
     gfCommitInfo       *commit,
-    pdStack(BinBuffer) pending,
-    pdArr(BinBuffer*)  visited
+    pdStack(BinBuffer) *pending,
+    pdStack(BinBuffer) *visited
 );
 
 extern bool gfReadObjectByHash

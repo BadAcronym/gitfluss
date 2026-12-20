@@ -381,7 +381,7 @@ f_internal void threadProcessRepository
             printf("unmatched author: "PRI_SV"\n", ARG_SV(commit.authorMail));
         }
     }
-    while(gfRevwalkNext(&repo, &commit, pending, visited));
+    while(gfRevwalkNext(&repo, &commit, &pending, visited));
 
     if(repoCommitCount > set->repoMax)
     {

@@ -217,37 +217,37 @@ f_internal bool readCommitFromPtr
         commit->summary = pdSVCpy(*((StringView*)&line));
     }
 
-    // GF_TRACE("read commit:");
-    // GF_TRACE("commit->summary:       '"PRI_SV"'", ARG_SV(commit->summary));
-    //
-    // #ifdef GF_PRI_TRACE
-    //     char hashBuf[commit->hash.size * 2];
-    //     StringView printedHash = {0};
-    //     printedHash.data = hashBuf;
-    //     printedHash.size = commit->hash.size * 2;
-    //
-    //     if(commit->parentHashes && pdStackSize(commit->parentHashes))
-    //     {
-    //         for(size i = 0; i < pdArrSize(commit->parentHashes); ++i)
-    //         {
-    //             gfValueToHexString(commit->parentHashes[i].data,
-    //                                (u08)commit->hash.size, hashBuf);
-    //             GF_TRACE("commit->parentHash:    '"PRI_SV"'",
-    //                      ARG_SV(printedHash));
-    //         }
-    //     }
-    //
-    //     gfValueToHexString(commit->hash.data, (u08)commit->hash.size, hashBuf);
-    // #endif
-    //
-    // GF_TRACE("commit->hash:          '"PRI_SV"'", ARG_SV(printedHash));
-    //
-    // GF_TRACE("commit->authorName:    '"PRI_SV"'", ARG_SV(commit->authorName));
-    // GF_TRACE("commit->authorMail:    '"PRI_SV"'", ARG_SV(commit->authorMail));
-    // GF_TRACE("commit->committerName: '"PRI_SV"'", ARG_SV(commit->committerName));
-    // GF_TRACE("commit->committerMail: '"PRI_SV"'", ARG_SV(commit->committerMail));
-    // GF_TRACE("commit->authorTime:    %"PRIu64,    commit->authorTime);
-    // GF_TRACE("commit->committerTime: %"PRIu64,    commit->committerTime);
+    GF_TRACE("read commit:");
+    GF_TRACE("commit->summary:       '"PRI_SV"'", ARG_SV(commit->summary));
+
+    #ifdef GF_PRI_TRACE
+        char hashBuf[commit->hash.size * 2];
+        StringView printedHash = {0};
+        printedHash.data = hashBuf;
+        printedHash.size = commit->hash.size * 2;
+
+        if(commit->parentHashes && pdStackSize(commit->parentHashes))
+        {
+            for(size i = 0; i < pdArrSize(commit->parentHashes); ++i)
+            {
+                gfValueToHexString(commit->parentHashes[i].data,
+                                   (u08)commit->hash.size, hashBuf);
+                GF_TRACE("commit->parentHash:    '"PRI_SV"'",
+                         ARG_SV(printedHash));
+            }
+        }
+
+        gfValueToHexString(commit->hash.data, (u08)commit->hash.size, hashBuf);
+    #endif
+
+    GF_TRACE("commit->hash:          '"PRI_SV"'", ARG_SV(printedHash));
+
+    GF_TRACE("commit->authorName:    '"PRI_SV"'", ARG_SV(commit->authorName));
+    GF_TRACE("commit->authorMail:    '"PRI_SV"'", ARG_SV(commit->authorMail));
+    GF_TRACE("commit->committerName: '"PRI_SV"'", ARG_SV(commit->committerName));
+    GF_TRACE("commit->committerMail: '"PRI_SV"'", ARG_SV(commit->committerMail));
+    GF_TRACE("commit->authorTime:    %"PRIu64,    commit->authorTime);
+    GF_TRACE("commit->committerTime: %"PRIu64,    commit->committerTime);
 
     return true;
 }
@@ -1506,8 +1506,8 @@ bool gfRevwalkNext
 (
     gfRepository       *repo,
     gfCommitInfo       *commit,
-    pdStack(BinBuffer) pending,
-    pdArr(BinBuffer*)  visited
+    pdStack(BinBuffer) *pending,
+    pdStack(BinBuffer) *visited
 ){
     if(commit->parentHashes)
     {
@@ -1515,24 +1515,76 @@ bool gfRevwalkNext
         {
             BinBuffer parent = {0};
             pdStackPop(commit->parentHashes, parent);
-            pdStackPush(pending, parent);
+            pdStackPush((*pending), parent);
+
+            #ifdef GF_PRI_TRACE
+                char hashBuf[commit->hash.size * 2];
+                StringView numParent = {0};
+                numParent.data = hashBuf;
+                numParent.size = commit->hash.size * 2;
+                gfValueToHexString(parent.data, (u08)commit->hash.size, hashBuf);
+
+                GF_TRACE("added parent '"PRI_SV"' to pending.", ARG_SV(numParent));
+            #endif
         }
     }
 
-    if(!pending || !pdStackSize(pending))
+    if(!(*pending) || !pdStackSize((*pending)))
     {
+        GF_TRACE("end gfRevwalk: no parents, nothing pending.");
         return false;
     }
 
-    BinBuffer nextHash = {0};
-    pdStackPop(pending, nextHash);
-    if(!gfReadObjectByHash(repo, nextHash, commit))
+    BinBuffer nextHash  = {0};
+    u08       firstByte = 0;
+    bool      foundNew  = false;
+
+    while(pdStackSize(*pending))
     {
+        pdStackPop((*pending), nextHash);
+        firstByte = nextHash.data[0];
+        bool seen = false;
+
+        if(visited[firstByte])
+        {
+            for(size i = 0; i < pdArrSize(visited[firstByte]); ++i)
+            {
+                if(!memcmp(visited[firstByte][i].data, nextHash.data, nextHash.size))
+                {
+                    GF_TRACE("skipping visited commit.");
+                    seen = true;
+                    break;
+                }
+            }
+        }
+
+        if(seen)
+        {
+            continue;
+        }
+
+        foundNew = true;
+        break;
+    }
+
+    if(!foundNew)
+    {
+        GF_TRACE("end gfRevwalk: no new commits in pending.");
         return false;
     }
-    pdArrPush(visited[*(u08*)nextHash.data], nextHash);
 
-    return true;
+    #ifdef GF_PRI_TRACE
+        char hashBuf[commit->hash.size * 2];
+        StringView numNext = {0};
+        numNext.data = hashBuf;
+        numNext.size = commit->hash.size * 2;
+        gfValueToHexString(nextHash.data, (u08)commit->hash.size, hashBuf);
+
+        GF_TRACE("picked up '"PRI_SV"' from pending.", ARG_SV(numNext));
+    #endif
+
+    pdArrPush(visited[firstByte], nextHash);
+    return gfReadObjectByHash(repo, nextHash, commit);
 }
 
 // FIXME: allow handling .git FILE that points to a worktree's git directory.
